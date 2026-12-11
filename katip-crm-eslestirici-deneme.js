@@ -1563,7 +1563,7 @@
       satir.push(Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10, vals[vals.length - 1]);
       rows.push(satir);
     }
-    rows.push([]); rows.push(["Not", "Boş gün: araç o gün çalıştırılmadı. Değerler yalnız aracın çalıştığı günlerin Katip Excel'inden gelir."]);
+    rows.push([]); rows.push(["Not", "Boş gün: araç o gün çalıştırılmadı. Değerler yalnız aracın çalıştığı günlerin Katip verisinden gelir."]);
     return rows;
   }
 
@@ -1626,6 +1626,237 @@
     return { sayfalar, vurgu, kisiSayisi: kisiler.length, rolsuz: kisiler.filter(p => !p.rol).length };
   }
 
+  // ---------- Personel kalan süre raporu, Katip içinden (İlker, 11 Aralık 21:57–22:00) ----------
+  // Ayrı dosya istenmez: Katip'in personel listesindeki toplam / devam eden / onayda bekleyen / bloke süreler okunur.
+  // Biçim İlker'in örneği "personel-kalan-dk-raporu" ile aynıdır: İSG Uzmanları, İşyeri Hekimleri, Diğer Sağlık Personelleri, İstatistikler.
+  // Kullanılabilir Kalan = Toplam − Devam Eden − Bloke; Önerilen Atanabilir = Kullanılabilir − İSG profesyoneli onayında − işyeri onayında bekleyen.
+  // Risk dağılımı (çok tehlikeli / tehlikeli / az tehlikeli dk, sicil sayısı) İSG Hizmet Sözleşmeleri sayfalarından toplanan sözleşmelerden hesaplanır.
+  const PK_BASLIK = ["Ad Soyad", "T.C. Kimlik No", "Toplam Çalışma Süresi (dk)", "Devam Eden Çalışma Süresi", "İSG Profesyoneli Onayında Bekleyen Çalışma Süresi",
+    "Hizmet Alan İşyeri Onayında Bekleyen Çalışma Süresi", "Bloke Edilen Çalışma Süresi", "Kullanılabilir Kalan Çalışma Süresi (dk)", "Önerilen Atanabilir Süre",
+    "Sertifika No", "Vize Geçerlilik Tarihi", "Sözleşme Tipi"];
+  const PK_ALAN = [["ad", /(ad soyad|adi soyadi|personel adi)/], ["tc", TC], ["toplam", /toplam calisma/], ["devam", /devam eden/],
+    ["isgBek", /profesyonel.*(onay|bekle)/], ["isvBek", /(hizmet alan|isyeri|isveren).*(onay|bekle)/], ["bloke", /bloke/], ["kalan", /(kullanilabilir|kalan)/],
+    ["sertNo", /sertifika (no|numara)/], ["sertTip", /(sertifika tip|unvan|gorev tur|meslek)/], ["sinif", /sinif/], ["vize", /vize/], ["stip", /sozlesme tip/]];
+  function pkKolonlar(B) {
+    const N = (B || []).map(norm), k = {}, kul = new Set();
+    for (const [ad, re] of PK_ALAN) {
+      const i = N.findIndex((h, j) => h && !kul.has(j) && re.test(h) && (ad === "tc" || !TC.test(h)) && !(ad === "sinif" && /tehlike/.test(h)));
+      k[ad] = i; if (i >= 0) kul.add(i);
+    }
+    return k;
+  }
+  const pkVize = v => { const d = tarihOku(v); return d ? d.toISOString().slice(0, 10) : (v == null ? "" : String(v).trim()); };
+  // Personel tablosu (başlık + satırlar, hücreler metin) → kişiler. Tablo personel listesi değilse null.
+  function pkKisiler(B, satirlar) {
+    const k = pkKolonlar(B); if (k.ad < 0 || k.toplam < 0 || k.devam < 0) return null;
+    const h = (r, a) => k[a] >= 0 && r[k[a]] != null ? String(r[k[a]]).replace(/\s+/g, " ").trim() : "";
+    const l = [];
+    for (const r of satirlar || []) {
+      const ad = h(r, "ad"), toplam = sayi(h(r, "toplam"));
+      if (!ad || toplam == null || norm(ad) === norm(B[k.ad])) continue;
+      const sertNo = h(r, "sertNo"), tip = h(r, "sertTip"), ns = norm(sertNo);
+      const rol = /^i?gu\b/.test(ns) ? "igu" : /^ih\b/.test(ns) ? "ih" : /^dsp\b/.test(ns) ? "dsp" : sertifikaRol(tip) || (k.sinif >= 0 && /^[abc]\b/.test(norm(h(r, "sinif"))) ? "igu" : "");
+      const sm = norm(h(r, "sinif")).match(/^([abc])\b/) || norm(tip).match(/\b([abc]) sinif/);
+      const n = a => sayi(h(r, a)) || 0;
+      const p = { ad, tc: h(r, "tc").replace(/\D/g, ""), rol, sinif: sm ? sm[1].toUpperCase() : "", toplam, devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"),
+        bloke: n("bloke"), katipKalan: sayi(h(r, "kalan")), sertNo, vize: pkVize(h(r, "vize")), stip: h(r, "stip") };
+      p.kalan = p.toplam - p.devam - p.bloke; p.onerilen = p.kalan - p.isgBek - p.isvBek;
+      l.push(p);
+    }
+    return l;
+  }
+  // İSG Hizmet Sözleşmeleri tablosu → sözleşmeler (kişi, rol, sicil, süre, tehlike, durum). Sonlanmış / iptal olanlar alınmaz. T.C. okunmaz.
+  function pkSozlesmeler(B, satirlar) {
+    const N = (B || []).map(norm), f = (re, haric) => N.findIndex(h => h && !TC.test(h) && re.test(h) && !(haric && haric.test(h)));
+    const ilk = (...l) => { for (const x of l) if (x >= 0) return x; return -1; };
+    const iK = ilk(f(/gorevlendirilen.*ad soyad/), f(/ad soyad/, /(tanimlayan|sonlandiran|onaylayan)/)), iSu = f(/calisma suresi/), iT = f(/tehlike sinif/),
+      iS = ilk(f(/hizmet alan.*(sgk|detsis)/), f(/(sgk|detsis|sicil)/)), iSt = f(/sozlesme statu/), iOn = f(/onay durum/),
+      iId = f(/^sozlesme id$/), iR = f(/sertifika tip/), iR2 = f(/sozlesme tip/);
+    // Tehlike sınıfı kolonu yoksa da okunur; risk dağılımı o sözleşmede boş kalır.
+    if (iK < 0 || iSu < 0) return null;
+    const l = [];
+    for (const r of satirlar || []) {
+      const c = i => i >= 0 && r[i] != null ? String(r[i]).replace(/\s+/g, " ").trim() : "";
+      const kisi = c(iK), sure = sayi(c(iSu)); if (!kisi || sure == null || norm(kisi) === N[iK]) continue;
+      const d = norm(c(iSt) + " " + c(iOn));
+      if (/(sonlan|iptal|redd)/.test(d)) continue;
+      const dur = /bekle/.test(d) && !/onaylandi/.test(norm(c(iOn))) ? (/profesyonel/.test(d) ? "isgBek" : /(isyeri|isveren|hizmet alan)/.test(d) ? "isvBek" : "bek") : "devam";
+      const rol = sertifikaRol(c(iR)) || sertifikaRol(c(iR2)) || { Uzman: "igu", Hekim: "ih", DSP: "dsp" }[satirRolu(r.join(" "))] || "";
+      const sicil = c(iS).replace(/\D/g, "");
+      l.push({ id: c(iId), kisi, rol, sicil, sure, teh: iT >= 0 ? tehlikeKodu(c(iT)) : null, dur });
+    }
+    return l;
+  }
+  // Katip ekranındaki tablonun türü (başlıklara göre): "hizmet" (İSG Hizmet Sözleşmeleri), "personel" (İSG Personel Sözleşme Süreci),
+  // "ozet" (personel kalan süre özeti) ya da "".
+  function ktTabloTuru(B) {
+    const N = (B || []).map(norm);
+    if (N.some(h => /hizmet alan/.test(h)) && N.some(h => /calisma suresi/.test(h))) return "hizmet";
+    if (N.some(h => /sozlesme yapilan kisi ad soyad/.test(h)) && N.some(h => /calisma suresi/.test(h))) return "personel";
+    const k = pkKolonlar(B); if (k.ad >= 0 && k.toplam >= 0 && k.devam >= 0) return "ozet";
+    return "";
+  }
+  // İSG Hizmet Sözleşmeleri (Onayda Bekleyen ve Devam Eden) satırlarından sicil başına çalışan sayısı (İlker, 11 Aralık 22:05).
+  // Aynı sicil birden çok satırda (uzman, hekim, DSP; iki sekme) görünür, bir kez sayılır. Sonlanmış / iptal satırlar alınmaz.
+  function ktCalisanlar(B, satirlar) {
+    const N = (B || []).map(norm), f = re => N.findIndex(h => h && !TC.test(h) && re.test(h));
+    const ilk = (...l) => { for (const x of l) if (x >= 0) return x; return -1; };
+    const iS = ilk(f(/hizmet alan.*(sgk|detsis)/), f(/(sgk|detsis)/)), iC = ilk(f(/hizmet alan.*calisan/), f(/calisan sayisi/)),
+      iF = ilk(f(/hizmet alan.*unvan/), f(/unvan/)), iSt = f(/sozlesme statu/), iOn = f(/onay durum/);
+    if (iS < 0 || iC < 0) return null;
+    const m = new Map();
+    for (const r of satirlar || []) {
+      const c = i => i >= 0 && r[i] != null ? String(r[i]).replace(/\s+/g, " ").trim() : "";
+      const sicil = c(iS).replace(/\D/g, ""), n = sayi(c(iC)); if (!sicil || n == null) continue;
+      if (/(sonlan|iptal|redd)/.test(norm(c(iSt) + " " + c(iOn)))) continue;
+      m.set(sicil, { sicil, firma: c(iF), calisan: n });
+    }
+    return [...m.values()];
+  }
+  // Günlük çalışan sayısı geçmişi (aylikSayfa ile aynı biçim). Aynı gün yeniden okunursa son değer yazılır.
+  function calisanGecmis(g, kayitlar, tarih) {
+    g = g || { gunler: [], s: {} };
+    if (!g.gunler.includes(tarih)) { g.gunler.push(tarih); g.gunler.sort(); }
+    for (const k of kayitlar || []) {
+      const x = g.s[k.sicil] || (g.s[k.sicil] = { a: "", c: [], r: [] });
+      if (k.firma) x.a = k.firma;
+      const i = x.c.findIndex(e => e[0] === tarih);
+      if (i >= 0) x.c[i][1] = k.calisan; else { const son = x.c.length ? x.c[x.c.length - 1][1] : undefined; if (son !== k.calisan) x.c.push([tarih, k.calisan]); }
+    }
+    return g;
+  }
+  // Katip › İSG Personel Sözleşme Süreci tablosu (OSGB ile personel arasındaki sözleşmeler). Toplam görevlendirme süresi =
+  // "Sözleşme Devam Ediyor" satırlarının çalışma süresi toplamı (İlker'in 11 Aralık dosyasında 24 kişide örnek raporla birebir tuttu).
+  // T.C. yalnız tc alanında döner; çağıran saklamaz.
+  function pkPersonelSozlesmeleri(B, satirlar) {
+    const N = (B || []).map(norm), f = (re, haric) => N.findIndex(h => h && re.test(h) && !(haric && haric.test(h)));
+    const iK = f(/sozlesme yapilan kisi ad soyad/), iTc = f(/sozlesme yapilan kisi.*(tc|kimlik)/), iTip = f(/sertifika tip/), iNo = f(/sertifika no/), iV = f(/vize/),
+      iSt = f(/^sozlesme tip/), iSu = f(/calisma suresi/), iStat = f(/sozlesme statu/), iOn = f(/onay durum/), iId = f(/^sozlesme id$/), iBa = f(/baslangic tarih/);
+    if (iK < 0 || iSu < 0 || iStat < 0) return null;
+    const l = [];
+    for (const r of satirlar || []) {
+      const c = i => i >= 0 && r[i] != null ? String(r[i]).replace(/\s+/g, " ").trim() : "";
+      const kisi = c(iK), sure = sayi(c(iSu)); if (!kisi || norm(kisi) === N[iK]) continue;
+      const d = norm(c(iStat)), on = norm(c(iOn));
+      const durum = /(iptal|redd)/.test(d) ? "iptal" : /sonlan/.test(d) ? "sonlanmis" : /devam/.test(d) && !/bekl/.test(on) ? "devam" : "bekliyor";
+      const tip = c(iTip), no = c(iNo), ns = norm(no);
+      const rol = /^i?gu\b/.test(ns) ? "igu" : /^ih\b/.test(ns) ? "ih" : /^dsp\b/.test(ns) ? "dsp" : sertifikaRol(tip) || sertifikaRol(r.join(" "));
+      const sm = norm(tip).match(/\b([abc]) sinifi/);
+      l.push({ id: c(iId), kisi, tc: c(iTc).replace(/\D/g, ""), rol, sinif: sm ? sm[1].toUpperCase() : "", sertNo: no, vize: c(iV) ? pkVize(c(iV)) : "",
+        stip: c(iSt), sure: sure || 0, durum, bas: c(iBa) });
+    }
+    return l;
+  }
+  // Personel sözleşmeleri + hizmet sözleşmeleri → rapor kişileri. Bloke süre Katip'in bu iki listesinde yok: 0 alınır.
+  function pkBirlestir(ps, hs) {
+    const kisiler = [];
+    const bul = (ad, rol) => kisiler.find(p => (!rol || !p.rol || p.rol === rol) && ayniKisi(p.ad, ad));
+    for (const s of (ps || []).filter(x => x.durum === "devam")) {
+      let p = bul(s.kisi, s.rol);
+      if (!p) kisiler.push(p = { ad: s.kisi, tc: "", rol: s.rol, sinif: "", toplam: 0, devam: 0, isgBek: 0, isvBek: 0, bloke: 0, sertNo: "", vize: "", stip: "", katipKalan: null, kaynak: "ps" });
+      p.toplam += s.sure; if (!p.rol) p.rol = s.rol;
+      for (const k of ["tc", "sinif", "sertNo", "vize", "stip"]) if (s[k]) p[k] = s[k];
+    }
+    let bekSahipsiz = 0;
+    for (const s of hs || []) {
+      const p = bul(s.kisi, s.rol); if (!p) continue;
+      if (s.dur === "devam") p.devam += s.sure; else if (s.dur === "isgBek") p.isgBek += s.sure; else { p.isvBek += s.sure; if (s.dur === "bek") bekSahipsiz++; }
+    }
+    kisiler.forEach(p => { p.kalan = p.toplam - p.devam - p.bloke; p.onerilen = p.kalan - p.isgBek - p.isvBek; });
+    const eslesmeyen = (hs || []).filter(s => !bul(s.kisi, s.rol));
+    return { kisiler, bekSahipsiz, eslesmeyen: [...new Set(eslesmeyen.map(s => s.kisi))] };
+  }
+  const pkAnahtar = s => s.id || [s.sicil, s.rol, norm(s.kisi), s.sure].join("|");
+  const pkDurum = v => v < 0 ? "Dakika Aşıldı" : v < 250 ? "Kritik" : v < 1000 ? "Dikkat" : "Normal";
+  const PK_DURUM_RENK = { "Dakika Aşıldı": "FF9C27B0", Kritik: "FFFF6B6B", Dikkat: "FFFFA500", Normal: "FF90EE90" };
+  const pkOlcek = v => v < 0 ? (v > -250 ? "FFFFEBEE" : v > -500 ? "FFFFCCCB" : v > -750 ? "FFFFAB91" : v > -1000 ? "FFEF5350" : "FFE57373")
+    : (v < 250 ? "FFE8F5E8" : v < 500 ? "FFC8E6C9" : v < 750 ? "FFA5D6A7" : v < 1000 ? "FF81C784" : "FF66BB6A");
+  const pkSirala = l => l.slice().sort((a, b) => a.ad.localeCompare(b.ad, "tr"));
+  // Kişinin sözleşmeleri: aynı rol (biliniyorsa) ve aynı kişi (yazım farkı tolere edilir).
+  function pkDagilim(p, sozlesmeler) {
+    const l = (sozlesmeler || []).filter(s => (!s.rol || !p.rol || s.rol === p.rol) && ayniKisi(s.kisi, p.ad));
+    const t = { cok: 0, tehlikeli: 0, az: 0 }; l.forEach(s => { if (t[s.teh] != null) t[s.teh] += s.sure || 0; });
+    return { sicil: new Set(l.map(s => s.sicil || pkAnahtar(s))).size, cok: t.cok, teh: t.tehlikeli, az: t.az, var: l.length > 0 };
+  }
+  // ExcelJS çalışma kitabına raporu yazar (tarayıcıda ve testte aynı kod).
+  function pkExcelYaz(wb, kisiler, sozlesmeler, opts) {
+    const o = opts || {};
+    const dolgu = argb => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+    const baslikYaz = (ws, B, gen) => {
+      ws.addRow(B); ws.getRow(1).height = 60;
+      ws.getRow(1).eachCell(c => { c.fill = dolgu("FFE0E0E0"); c.font = { bold: true }; c.alignment = { horizontal: "center", vertical: "top", wrapText: true }; });
+      gen.forEach((g, i) => { ws.getColumn(i + 1).width = g; });
+    };
+    const veri = p => [p.ad, p.tc || "", p.toplam, p.devam, p.isgBek, p.isvBek, p.bloke, p.kalan, p.onerilen, p.sertNo, p.vize, p.stip];
+    const toplamYaz = (ws, satirlar) => { ws.addRow([]); satirlar.forEach(t => { const r = ws.addRow([t]); r.getCell(1).font = { bold: true }; }); };
+    const top = l => l.reduce((a, p) => a + p.kalan, 0);
+    const SINIF_RENK = { A: "FFFF0000", B: "FFFFA500", C: "FF008000" };
+    // İSG Uzmanları
+    const uz = pkSirala(kisiler.filter(p => p.rol === "igu")).sort((a, b) => (a.sinif || "Z").localeCompare(b.sinif || "Z"));
+    let ws = wb.addWorksheet("İSG Uzmanları");
+    baslikYaz(ws, ["Uzmanlık Sınıfı"].concat(PK_BASLIK), [11.17, 26.17, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
+    uz.forEach(p => { const r = ws.addRow([p.sinif || "?"].concat(veri(p))); const a = r.getCell(1);
+      if (SINIF_RENK[p.sinif]) { a.fill = dolgu(SINIF_RENK[p.sinif]); a.font = { color: { argb: "FFFFFFFF" } }; } a.alignment = { horizontal: "center" };
+      r.getCell(10).fill = dolgu(pkOlcek(p.onerilen)); });
+    toplamYaz(ws, [`Grup Toplam Kullanılabilir Kalan Süre: ${top(uz)} dk`].concat(["A", "B", "C"].filter(s => uz.some(p => p.sinif === s)).map(s => `${s} Sınıfı Kalan Süre: ${top(uz.filter(p => p.sinif === s))} dk`)));
+    // Hekim ve DSP
+    for (const [ad, rol, g0] of [["İşyeri Hekimleri", "ih", 24.17], ["Diğer Sağlık Personelleri", "dsp", 18.17]]) {
+      const l = pkSirala(kisiler.filter(p => p.rol === rol));
+      ws = wb.addWorksheet(ad); baslikYaz(ws, PK_BASLIK, [g0, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
+      l.forEach(p => { const r = ws.addRow(veri(p)); r.getCell(9).fill = dolgu(pkOlcek(p.onerilen)); });
+      toplamYaz(ws, [`Grup Toplam Kullanılabilir Kalan Süre: ${top(l)} dk`]);
+    }
+    const rolsuz = kisiler.filter(p => !p.rol);
+    if (rolsuz.length) { ws = wb.addWorksheet("Rolü Okunamayan"); baslikYaz(ws, PK_BASLIK, [24.17, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]); pkSirala(rolsuz).forEach(p => ws.addRow(veri(p))); }
+    // İstatistikler
+    ws = wb.addWorksheet("İstatistikler");
+    [24.17, 15.17, 15.17, 15.17, 17.17, 19.17, 17.17, 14.17, 14.17].forEach((g, i) => { ws.getColumn(i + 1).width = g; });
+    const birlesik = (metin, renk, beyaz) => { const r = ws.addRow([metin]); ws.mergeCells(r.number, 1, r.number, 9);
+      for (let c = 1; c <= 9; c++) { const h = r.getCell(c); if (renk) h.fill = dolgu(renk); h.font = { bold: true, color: beyaz ? { argb: "FFFFFFFF" } : undefined }; h.alignment = { horizontal: "center" }; } };
+    const yuzde = (v, t) => `${v} dk (${t ? (v / t * 100).toFixed(1) : "0.0"}%)`;
+    const SB = ["Personel Adı", "Toplam Sicil Sayısı", "Çok Tehlikeli", "Tehlikeli", "Az Tehlikeli", "Toplam Dakika", "Toplam Atanan Dakikalar", "Önerilen Atanabilir", "Durum"];
+    const tablo = (l, sayiMetni) => {
+      const b = ws.addRow(SB); b.eachCell(c => { c.fill = dolgu("FFE0E0E0"); c.font = { bold: true }; c.alignment = { horizontal: "center" }; });
+      const T = { sicil: 0, cok: 0, teh: 0, az: 0, toplam: 0, atanan: 0, onerilen: 0 };
+      for (const p of l) {
+        const d = pkDagilim(p, sozlesmeler), atanan = p.devam + p.isgBek + p.isvBek, durum = pkDurum(p.onerilen);
+        const r = ws.addRow([p.ad, d.var ? d.sicil : "-", d.var ? yuzde(d.cok, p.toplam) : "-", d.var ? yuzde(d.teh, p.toplam) : "-", d.var ? yuzde(d.az, p.toplam) : "-",
+          `${p.toplam} dk`, `${atanan} dk`, yuzde(p.onerilen, p.toplam), durum]);
+        if (d.cok > 0) r.getCell(3).fill = dolgu("FFFFE0E0"); if (d.teh > 0) r.getCell(4).fill = dolgu("FFFFF0E0"); if (d.az > 0) r.getCell(5).fill = dolgu("FFE0E0FF");
+        r.getCell(7).fill = dolgu("FFE6F3FF"); r.getCell(8).fill = dolgu(pkOlcek(p.onerilen)); r.getCell(9).fill = dolgu(PK_DURUM_RENK[durum]);
+        if (durum === "Dakika Aşıldı") r.getCell(9).font = { color: { argb: "FFFFFFFF" } };
+        T.sicil += d.var ? d.sicil : 0; T.cok += d.cok; T.teh += d.teh; T.az += d.az; T.toplam += p.toplam; T.atanan += atanan; T.onerilen += p.onerilen;
+      }
+      const t = ws.addRow(["TOPLAM", T.sicil, `${T.cok} dk`, `${T.teh} dk`, `${T.az} dk`, `${T.toplam} dk`, `${T.atanan} dk`, `${T.onerilen} dk`, "-"]);
+      t.eachCell(c => { c.fill = dolgu("FFCCCCCC"); c.font = { bold: true }; });
+      birlesik(`Toplam Personel Sayısı: ${l.length} kişi`, "FFE6F3FF");
+    };
+    birlesik("Personel Risk Seviyesi Dağılım İstatistikleri", "FF4472C4", true);
+    ws.addRow([o.not || ""]);
+    birlesik("İş Sağlığı ve Güvenliği Uzmanları", "FF70AD47", true);
+    ["A", "B", "C"].forEach((s, i) => { const l = uz.filter(p => p.sinif === s); if (!l.length) return; if (i) ws.addRow([]); birlesik(`${s} Sınıfı İSG Uzmanları`, "FFB7DEE8"); tablo(l); });
+    for (const [ad, rol] of [["İşyeri Hekimleri", "ih"], ["Diğer Sağlık Personelleri", "dsp"]]) {
+      const l = pkSirala(kisiler.filter(p => p.rol === rol)); if (!l.length) continue;
+      ws.addRow([]); ws.addRow([]); birlesik(ad, "FF70AD47", true); ws.addRow([]); tablo(l);
+    }
+    ws.addRow([]); ws.addRow([]); ws.addRow([]); ws.addRow([]);
+    birlesik("Durum Göstergeleri", "FF4472C4", true); ws.addRow([]);
+    const gosterge = (a, b, renk, beyaz, sonSutun) => { const r = ws.addRow([a, b]); ws.mergeCells(r.number, 2, r.number, sonSutun || 8);
+      r.getCell(1).fill = dolgu(renk); r.getCell(1).font = { bold: true, color: beyaz ? { argb: "FFFFFFFF" } : undefined }; r.getCell(1).alignment = { horizontal: "center" }; r.getCell(2).alignment = { horizontal: "left" }; };
+    gosterge("Dakika Aşıldı", "Önerilen atanabilir süre negatif (< 0 dk)", "FF9C27B0", true);
+    gosterge("Kritik", "Önerilen atanabilir süre 0-249 dk arası", "FFFF6B6B");
+    gosterge("Dikkat", "Önerilen atanabilir süre 250-999 dk arası", "FFFFA500");
+    gosterge("Normal", "Önerilen atanabilir süre 1000+ dk", "FF90EE90");
+    ws.addRow([]);
+    birlesik("Önerilen Atanabilir Süre Renk Ölçeği (250 dk aralıklarla)"); { const r = ws.lastRow; for (let c = 1; c <= 9; c++) r.getCell(c).alignment = { horizontal: "left" }; }
+    birlesik("Pozitif Değerler (Yeşil Tonları):");
+    [["0-249 dk", 0], ["250-499 dk", 250], ["500-749 dk", 500], ["750-999 dk", 750], ["1000+ dk", 1000]].forEach(([a, v]) => gosterge(a, "Atanabilir kapasite mevcut", pkOlcek(v)));
+    ws.addRow([]);
+    birlesik("Negatif Değerler (Kırmızı Tonları):");
+    [["-1 to -249 dk", -1], ["-250 to -499 dk", -250], ["-500 to -749 dk", -500], ["-750 to -999 dk", -750], ["-1000+ dk", -1000]].forEach(([a, v]) => gosterge(a, "Kapasite aşıldı - iş yükü azaltılmalı", pkOlcek(v), false, 9));
+    return wb;
+  }
+
   // ---------- Katip içi aşağı çekme listesi (deneme) ----------
   // CRM panelindeki rapordan, Katip sayfasında kullanılacak liste: yalnız "Fazla: asgariye çekilebilir" ve "otomatik onay izni yok"
   // satırları; T.C. yok. Katip'e pano üzerinden (kopyala / yapıştır) taşınır, çünkü Katip sayfası CRM verisini okuyamaz.
@@ -1683,7 +1914,7 @@
 
   const CEKIRDEK = { SURUM, MEVZUAT, haftalikSablon, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
-    durumSinifi, cekListesi, cokluListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
+    durumSinifi, cekListesi, cokluListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi, pkKisiler, pkSozlesmeler, pkPersonelSozlesmeleri, pkBirlestir, pkExcelYaz, pkDurum, pkAnahtar, ktTabloTuru, ktCalisanlar, calisanGecmis };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
 
   // =====================================================================
@@ -1718,7 +1949,7 @@
       .s .f{font-weight:600}.s .n{font:12px monospace;color:#3F5060}.r{margin:2px 0}.uy{color:#B4232A}.ok{color:#1E7A3C}
       .sek{display:flex;gap:6px;margin:6px 0}.sek button{flex:1}.sek button.a{background:#226E65;color:#fff}
     </style><div class="p"><div class="b"><b>Aşağı çekme ve çoklu atama</b><span class="chip">v${SURUM}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
-      <div class="i" data-k="canli" style="border-bottom:1px solid #E3ECEA"></div><div class="i" data-k="ic"></div></div>`;
+      <div class="i" data-k="kt" style="border-bottom:1px solid #E3ECEA"></div><div class="i" data-k="canli" style="border-bottom:1px solid #E3ECEA"></div><div class="i" data-k="ic"></div></div>`;
     document.documentElement.appendChild(host);
     const $ = k => kok.querySelector(`[data-k="${k}"]`);
     $("kapat").onclick = () => { gozcu.disconnect(); gozcuC.disconnect(); temizle(); host.remove(); };
@@ -1812,7 +2043,7 @@
     }
     let bekle = null, bekleC = null;
     const gozcuC = new MutationObserver(m => { if (m.every(x => host.contains(x.target) || (x.target.closest && x.target.closest("[data-katipcrm]") && x.type === "attributes"))) return;
-      clearTimeout(bekleC); bekleC = setTimeout(canliCoklu, 600); });
+      clearTimeout(bekleC); bekleC = setTimeout(() => { canliCoklu(); ktTara(); }, 600); });
     gozcuC.observe(document.body, { childList: true, subtree: true });
     const gozcu = new MutationObserver(m => { if (!aktif || m.every(x => host.contains(x.target) || (x.target.closest && x.target.closest("[data-katipcrm]") && x.type === "attributes"))) return;
       clearTimeout(bekle); bekle = setTimeout(() => sayfadaGoster(aktif, false), 400); });
@@ -1855,6 +2086,93 @@
       ic.querySelectorAll("[data-yapildi]").forEach(c => c.onchange = () => { const s = c.getAttribute("data-yapildi"); if (c.checked) yapildi[s] = new Date().toISOString(); else delete yapildi[s]; yaz(A_YAPILDI, yapildi); ciz(); });
       if (aktif) sayfadaGoster(aktif, false);
     }
+    // ---------- Katip'ten raporlar (İlker, 11 Aralık 21:57–22:06) ----------
+    // Personel kalan süre ve aylık çalışan sayısı, dosya seçmeden Katip ekranındaki tablolardan toplanır. İlker Katip'te sayfaları
+    // (Personel Sözleşme Süreci; İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden) gezdikçe panel her sayfanın satırlarını ekler.
+    // Panel Katip'te hiçbir tuşa basmaz, sayfa değiştirmez. T.C. yalnız bu sekmenin belleğinde tutulur, kaydedilmez; inen Excel'e geçer.
+    const A_KT = "katipCrm_v1_ktTopla", A_KTG = "katipCrm_v1_ktGecmis";
+    let kt = oku(A_KT) || { ps: {}, hs: {}, oz: {}, t: {} }, ktG = oku(A_KTG) || { gunler: [], s: {} };
+    for (const k of ["ps", "hs", "oz", "t"]) kt[k] = kt[k] || {};
+    const tcBellek = new Map(), ktGun = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+    const ktSaat = t => { if (!t) return ""; const d = new Date(t); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    const tcsiz = o => { const c = Object.assign({}, o); delete c.tc; return c; };
+    function ktTara() {
+      let degisti = false; const simdi = Date.now();
+      for (const tablo of document.querySelectorAll("table")) {
+        if (host.contains(tablo)) continue;
+        const B = basliklar(tablo); if (!B.length) continue;
+        const tur = ktTabloTuru(B); if (!tur) continue;
+        const satirlar = [...tablo.rows].filter(tr => !tr.querySelector("th")).map(tr => [...tr.cells].map(td => td.textContent.replace(/\s+/g, " ").trim()));
+        if (tur === "personel") {
+          for (const x of pkPersonelSozlesmeleri(B, satirlar) || []) {
+            const a = x.id || [norm(x.kisi), x.sertNo, x.sure, x.bas].join("|");
+            if (x.tc) tcBellek.set(norm(x.kisi), x.tc);
+            kt.ps[a] = tcsiz(x); kt.t.ps = simdi; degisti = true;
+          }
+        } else if (tur === "hizmet") {
+          for (const x of pkSozlesmeler(B, satirlar) || []) { kt.hs[pkAnahtar(x)] = x; kt.t.hs = simdi; degisti = true; }
+          const cl = ktCalisanlar(B, satirlar);
+          if (cl && cl.length) { ktG = calisanGecmis(ktG, cl, ktGun()); kt.t.cal = simdi; yaz(A_KTG, ktG); degisti = true; }
+        } else if (tur === "ozet") {
+          for (const x of pkKisiler(B, satirlar) || []) { if (x.tc) tcBellek.set(norm(x.ad), x.tc); kt.oz[norm(x.ad) + "|" + x.rol] = tcsiz(x); kt.t.oz = simdi; degisti = true; }
+        }
+      }
+      if (degisti) { yaz(A_KT, kt); ktCiz(); }
+    }
+    const exceljsYukle = () => window.ExcelJS ? Promise.resolve(window.ExcelJS) : new Promise((ok, no) => {
+      const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
+      sc.onload = () => window.ExcelJS ? ok(window.ExcelJS) : no(new Error("Excel kütüphanesi yüklenemedi"));
+      sc.onerror = () => no(new Error("Excel kütüphanesi yüklenemedi (Katip sayfası dış betiğe izin vermiyor olabilir)")); document.head.appendChild(sc);
+    });
+    async function ktIndir(ad, wb) {
+      const buf = await wb.xlsx.writeBuffer(), url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const a = document.createElement("a"); a.href = url; a.download = ad; kok.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+    function ktKisiler() {
+      const oz = Object.values(kt.oz), hs = Object.values(kt.hs), ps = Object.values(kt.ps);
+      const tcEkle = p => Object.assign({}, p, { tc: tcBellek.get(norm(p.ad)) || "" });
+      if (oz.length) return { kisiler: oz.map(tcEkle), kaynak: "Katip personel kalan süre listesi", bek: 0, esl: [] };
+      const b = pkBirlestir(ps, hs);
+      return { kisiler: b.kisiler.map(tcEkle), kaynak: "Katip İSG Personel Sözleşme Süreci ve İSG Hizmet Sözleşmeleri sayfaları", bek: b.bekSahipsiz, esl: b.eslesmeyen };
+    }
+    function ktCiz() {
+      const el = $("kt"); if (!el) return;
+      const ps = Object.values(kt.ps), hs = Object.values(kt.hs), sic = Object.values(ktG.s).filter(x => x.c.some(e => e[0] === ktGun())).length;
+      const ay = ktGun().slice(0, 7);
+      el.innerHTML = `<div class="f">Katip'ten raporlar</div>
+        <div class="r">Personel sözleşmeleri: ${ps.length} satır, ${ps.filter(x => x.durum === "devam").length} devam eden${kt.t.ps ? " · " + ktSaat(kt.t.ps) : ""}</div>
+        <div class="r">Hizmet sözleşmeleri: ${hs.length} satır (${hs.filter(x => x.dur === "devam").length} devam, ${hs.filter(x => x.dur !== "devam").length} onayda bekleyen)${kt.t.hs ? " · " + ktSaat(kt.t.hs) : ""}</div>
+        <div class="r">Çalışan sayısı: bugün ${sic} sicil${Object.keys(kt.oz).length ? ` · Kalan süre listesi: ${Object.keys(kt.oz).length} kişi` : ""}</div>
+        <div class="not">Katip'te Personel Sözleşme Süreci ile İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden sayfalarını açın ve sonraki sayfalara geçin; panel her sayfayı ekler, aynı satırı iki kez saymaz. Panel hiçbir tuşa basmaz.</div>
+        <button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>
+        <div class="r"><input type="month" data-k="ktay" value="${ay}"> <button class="d" data-k="ktayb">Aylık çalışan sayısını indir</button></div>
+        <button class="d" data-k="ktsil">Personel ve hizmet satırlarını temizle</button><div class="not" data-k="ktdurum"></div>`;
+      const durum = (m, uy) => { const d = $("ktdurum"); d.textContent = m; d.className = "not" + (uy ? " uy" : ""); };
+      $("ktpers").onclick = async () => {
+        const k = ktKisiler();
+        if (!k.kisiler.length) return durum("Önce Katip › İSG Personel Sözleşme Süreci sayfasını açın; devam eden sözleşmeler okununca rapor hazır olur.", true);
+        try {
+          durum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook();
+          const notlar = [`Kaynak: ${k.kaynak}, ${ktSaat(Date.now())}. Bloke süre bu sayfalarda yok, 0 alındı.`];
+          if (!hs.length) notlar.push("Hizmet sözleşmeleri okunmadı: devam eden ve onayda bekleyen süreler 0 görünür.");
+          if (![...tcBellek.keys()].length) notlar.push("T.C. kolonu boş: T.C. saklanmaz, bu oturumda personel sayfası yeniden okununca dolar.");
+          pkExcelYaz(wb, k.kisiler, hs, { not: notlar.join(" ") });
+          await ktIndir(`personel-kalan-dk-raporu_${ktGun()}.xlsx`, wb);
+          durum(`İndi: ${k.kisiler.length} kişi.${k.esl.length ? ` ${k.esl.length} kişinin hizmet sözleşmesi personel listesinde bulunamadı.` : ""}${k.bek ? ` ${k.bek} bekleyen sözleşmenin kimin onayında olduğu okunamadı, işyeri onayında sayıldı.` : ""}`);
+        } catch (e) { durum(e.message, true); }
+      };
+      $("ktayb").onclick = async () => {
+        const a = $("ktay").value || ay, rows = aylikSayfa(ktG, a);
+        if (rows.length <= 3) return durum("Bu ay için çalışan sayısı okunmadı. İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden sayfalarını açın.", true);
+        try {
+          durum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook(), ws = wb.addWorksheet("Çalışan Sayısı " + a);
+          rows.forEach(r => ws.addRow(r)); ws.getRow(1).font = { bold: true }; ws.getColumn(2).width = 40;
+          await ktIndir(`Calisan_Sayisi_${a}.xlsx`, wb); durum(`İndi: ${rows.length - 3} sicil.`);
+        } catch (e) { durum(e.message, true); }
+      };
+      $("ktsil").onclick = () => { kt = { ps: {}, hs: {}, oz: {}, t: {} }; tcBellek.clear(); yaz(A_KT, kt); ktCiz(); };
+    }
+    ktCiz(); ktTara();
     ciz(); canliCoklu();
     window.__katipCrm = { surum: SURUM, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true };
   }

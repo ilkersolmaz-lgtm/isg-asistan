@@ -797,4 +797,31 @@ if (DEN) {
   });
 }
 
+t("Katip'ten personel kalan süre ve çalışan sayısı (sentetik)", () => {
+  if (!DEN || !C.pkPersonelSozlesmeleri) return;
+  const PB = ["Sözleşme ID", "Sözleşme Yapılan Kişi TC Kimlik No", "Sözleşme Yapılan Kişi Ad Soyad", "Sözleşme Yapılan Kişi Sertifika Tipi", "Sözleşme Yapılan Kişi Sertifika No",
+    "Sertifika Vize Geçerlilik Tarihi", "Sözleşme Tipi", "Çalışma Süresi", "Sözleşme Statüsü", "Sözleşme Onay Durumu"];
+  assert.strictEqual(C.ktTabloTuru(PB), "personel");
+  const ps = C.pkPersonelSozlesmeleri(PB, [
+    ["1", "", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "İGU-1", "31.12.2027", "Tam Süreli", "11700", "Sözleşme Devam Ediyor", "Onaylandı"],
+    ["2", "", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "İGU-1", "31.12.2027", "Tam Süreli", "500", "Sonlandırıldı", "Onaylandı"],
+    ["3", "", "Hekim Bir", "İşyeri Hekimi", "İH-3", "", "Kısmi Süreli", "2000", "Sözleşme Devam Ediyor", "Onay Bekliyor"]]);
+  const HB = ["Sözleşme ID", "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Çalışan Sayısı", "Tehlike Sınıfı",
+    "Görevlendirilen Kişi Ad Soyad", "Sertifika Tipi", "Çalışma Süresi", "Sözleşme Statüsü", "Sözleşme Onay Durumu"];
+  assert.strictEqual(C.ktTabloTuru(HB), "hizmet");
+  const hr = [["10", "A ÖRNEK", S(51), "40", "Çok Tehlikeli", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "400", "Devam Ediyor", "Onaylandı"],
+    ["11", "A ÖRNEK", S(51), "40", "Çok Tehlikeli", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "50", "Onay Bekliyor", "İSG Profesyoneli Onayı Bekleniyor"],
+    ["12", "B ÖRNEK", S(52), "9", "Az Tehlikeli", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "30", "Onay Bekliyor", "Hizmet Alan İşyeri Onayı Bekleniyor"],
+    ["13", "C ÖRNEK", S(53), "5", "Az Tehlikeli", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", "20", "Sonlandırıldı", "Onaylandı"]];
+  const b = C.pkBirlestir(ps, C.pkSozlesmeler(HB, hr));
+  assert.strictEqual(b.kisiler.length, 1, "onay bekleyen personel sözleşmesi toplama girmez");
+  const p = b.kisiler[0];
+  assert.deepStrictEqual([p.toplam, p.devam, p.isgBek, p.isvBek, p.kalan, p.onerilen, p.sinif], [11700, 400, 50, 30, 11300, 11220, "A"]);
+  const cl = C.ktCalisanlar(HB, hr);
+  assert.deepStrictEqual(cl.map(x => [x.firma, x.calisan]), [["A ÖRNEK", 40], ["B ÖRNEK", 9]], "aynı sicil bir kez, sonlanan yok");
+  const g = C.calisanGecmis(C.calisanGecmis(null, cl, "2026-12-10"), [{ sicil: S(51), firma: "A ÖRNEK", calisan: 42 }], "2026-12-11");
+  const ay = C.aylikSayfa(g, "2026-12"), a = ay.find(r => r[0] === S(51));
+  assert.strictEqual(a[a.length - 1], 42); assert.strictEqual(a[a.length - 2], 41);
+});
+
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
