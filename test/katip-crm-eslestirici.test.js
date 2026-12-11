@@ -211,6 +211,23 @@ t("Katip İSG Hizmet Sözleşmeleri dışa aktarımı: sicil başına çalışan
   const r2 = C.raporHazirla([pr(142, S(42))], ka, { tarih: "2026-12-11", hizmet: hz });
   assert.match(r2.sayfalar.find(x => x.ad === "Süre Kontrolü").satirlar.find(x => x[4] === S(42))[0], /otomatik onay izni yok/);
 });
+t("Katip içi aşağı çekme listesi: rapordan çekilecekler ve onay izni olmayanlar, pano metni, satır eşleme", () => {
+  if (!DEN) return;
+  const pr = (id, sc) => C.crmKaydi(crmProje(id, sc, { "Proje Türü": "İş Güvenliği Uzmanı", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "15" }));
+  const esl0 = C.kolonEsle(katipBaslik, C.KATIP_ALANLAR);
+  const ka = C.katipKayitlari([
+    [S(52), "B ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 400, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(51), "A ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 360, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(53), "C ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 300, "Onaylandı", "", "", "", "", "", "", ""]], esl0);
+  const r = C.raporHazirla([pr(152, S(52)), pr(151, S(51)), pr(153, S(53))], ka, { tarih: "2026-12-11" });
+  const l = C.cekListesi(r);
+  assert.deepStrictEqual(l.map(x => [x.sicil, x.rol, x.simdi, x.asgari, x.cek]), [[S(51), "Uzman", 360, 300, true], [S(52), "Uzman", 400, 300, true]], "uygun olan listede yok");
+  const v = C.cekOku("çöp\n" + C.cekMetni(l, "2026-12-11"));
+  assert.strictEqual(v.tarih, "2026-12-11"); assert.strictEqual(v.liste.length, 2);
+  assert.throws(() => C.cekOku("başka metin"), /aşağı çekme listesi değil/);
+  assert.ok(C.satirSicilVar("SGK: " + S(51).slice(0, 10) + "-" + S(51).slice(10), S(51)));
+  assert.strictEqual(C.satirRolu("A Sınıfı İş Güvenliği Uzmanı"), "Uzman"); assert.strictEqual(C.satirRolu("İşyeri Hekimi"), "Hekim"); assert.strictEqual(C.satirRolu("Diğer Sağlık Personeli"), "DSP");
+});
 t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İşyeri Hekimi, Diğer Sağlık Personeli)", () => {
   const g = tur => C.gerekliRoller(C.crmKaydi(crmProje(200, S(20), { "Proje Türü": tur, "Proje Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "5" })), 5);
   const ozet = r => [r.igu, r.ih, r.dsp];

@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.20-deneme";
+  const SURUM = "0.21-deneme";
   const SICIL_UZUNLUK = 26;
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
@@ -1478,9 +1478,47 @@
     return { sayfalar, vurgu, kisiSayisi: kisiler.length, rolsuz: kisiler.filter(p => !p.rol).length };
   }
 
+  // ---------- Katip içi aşağı çekme listesi (deneme) ----------
+  // CRM panelindeki rapordan, Katip sayfasında kullanılacak liste: yalnız "Fazla: asgariye çekilebilir" ve "otomatik onay izni yok"
+  // satırları; T.C. yok. Katip'e pano üzerinden (kopyala / yapıştır) taşınır, çünkü Katip sayfası CRM verisini okuyamaz.
+  const CEK_ISARET = "KATIPCRM-CEK-1";
+  function cekListesi(sonuc) {
+    const sk = (sonuc.sayfalar.find(s => s.ad === "Süre Kontrolü") || { satirlar: [] }).satirlar;
+    const B = sk[0] || [], i = ad => B.indexOf(ad);
+    const iD = i("Durum"), iF = i("İSG Katip müşteri adı"), iC = i("CRM müşteri adı"), iS = i("Sicil no"), iR = i("Rol"), iA = i("Asgari süre (dk)"),
+      iK = i("Katip'teki süre (dk)"), iFk = i("Fark (dk)"), iO = i("Otomatik onay izni");
+    const l = [];
+    for (const r of sk.slice(1)) {
+      const d = String(r[iD] || "");
+      const cek = /^Fazla: asgariye çekilebilir/.test(d), izinYok = /otomatik onay izni yok/.test(d);
+      if (!cek && !izinYok) continue;
+      l.push({ sicil: String(r[iS] || ""), firma: String(r[iF] || r[iC] || ""), rol: String(r[iR] || ""), simdi: r[iK], asgari: r[iA], fark: r[iFk],
+        oto: iO >= 0 ? String(r[iO] || "") : "", cek });
+    }
+    l.sort((a, b) => a.sicil.localeCompare(b.sicil) || a.rol.localeCompare(b.rol));
+    return l;
+  }
+  const cekMetni = (l, tarih) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l });
+  function cekOku(metin) {
+    const t = String(metin || "").trim();
+    const j = t.indexOf(CEK_ISARET); if (j < 0) throw new Error("Bu metin eşleştiricinin aşağı çekme listesi değil. CRM'deki panelde \"Katip için listeyi kopyala\"ya basıp buraya yapıştırın");
+    const v = JSON.parse(t.slice(j + CEK_ISARET.length).trim());
+    if (!v || !Array.isArray(v.liste)) throw new Error("Liste okunamadı");
+    return v;
+  }
+  // Katip tablosunda satır seçimi için: satır metninde sicil (ayraçsız) ve rol geçiyor mu. Sertifika tipinden rol okunur.
+  const satirSicilVar = (metin, sicil) => String(metin || "").replace(/[^0-9]/g, "").includes(sicil);
+  function satirRolu(metin) {
+    const t = norm(metin);
+    if (/diger saglik/.test(t)) return "DSP";
+    if (/isyeri hekimi|is yeri hekimi/.test(t)) return "Hekim";
+    if (/guvenligi uzmani/.test(t)) return "Uzman";
+    return "";
+  }
+
   const CEKIRDEK = { SURUM, MEVZUAT, haftalikSablon, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
-    durumSinifi, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
+    durumSinifi, cekListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
 
   // =====================================================================
@@ -1491,7 +1529,114 @@
     if (window.__katipCrm.surum === SURUM) { window.__katipCrm.goster(); return; }
     const eski = document.getElementById("katip-crm-host"); if (eski) eski.remove();
   }
-  if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici yalnızca MyBasicCRM içinde çalışır."); return; }
+  // ---------- Katip sayfasında çalışan kısım (deneme) ----------
+  // İlker, 11 Aralık: aşağı çekme Katip'in içinden, sicil sicil yapılır; "Seçilenleri Asgari Süreye Çek"e İlker basar.
+  // Bu panel hiçbir Katip tuşuna basmaz, form doldurmaz, kayıt değiştirmez: CRM'de hazırlanan listeyi gösterir, sicili panoya kopyalar
+  // ve sayfadaki tabloda o sicilin satırlarını renkle gösterir. T.C. okunmaz, saklanmaz.
+  function katipSayfasi() {
+    const A_CEK = "katipCrm_v1_cekListe", A_YAPILDI = "katipCrm_v1_cekYapildi";
+    const oku = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+    const yaz = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* */ } };
+    const eski = document.getElementById("katip-crm-katip-host"); if (eski) eski.remove();
+    const host = document.createElement("div"); host.id = "katip-crm-katip-host";
+    host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646";
+    const kok = host.attachShadow({ mode: "open" });
+    kok.innerHTML = `<style>
+      .p{width:380px;max-height:78vh;display:flex;flex-direction:column;background:#fff;border:1px solid #CFE3DF;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.18);font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#24323F}
+      .b{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#F2FAF8;border-bottom:1px solid #CFE3DF;border-radius:14px 14px 0 0}
+      .b b{flex:1}.chip{font-size:11px;background:#fff;border:1px solid #CFE3DF;border-radius:9px;padding:1px 7px}
+      .x{border:0;background:none;font-size:18px;cursor:pointer;color:#3F5060}
+      .i{padding:10px 12px;overflow:auto}.not{color:#5B6B78;font-size:12px;margin:4px 0}
+      textarea{width:100%;height:90px;box-sizing:border-box;font:12px monospace}
+      button.d{height:30px;padding:0 10px;border-radius:8px;border:1px solid #9FC9C2;background:#F2FAF8;color:#226E65;font:inherit;font-weight:600;cursor:pointer;margin:4px 4px 0 0}
+      .s{border:1px solid #E3ECEA;border-radius:10px;padding:8px;margin:8px 0}.s.y{opacity:.5}
+      .s .f{font-weight:600}.s .n{font:12px monospace;color:#3F5060}.r{margin:2px 0}.uy{color:#B4232A}.ok{color:#1E7A3C}
+      .sek{display:flex;gap:6px;margin:6px 0}.sek button{flex:1}.sek button.a{background:#226E65;color:#fff}
+    </style><div class="p"><div class="b"><b>Aşağı çekme listesi</b><span class="chip">v${SURUM}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
+      <div class="i" data-k="ic"></div></div>`;
+    document.documentElement.appendChild(host);
+    const $ = k => kok.querySelector(`[data-k="${k}"]`);
+    $("kapat").onclick = () => { gozcu.disconnect(); temizle(); host.remove(); };
+    $("kucult").onclick = () => { const ic = $("ic"); ic.style.display = ic.style.display === "none" ? "" : "none"; };
+    let veri = oku(A_CEK), yapildi = oku(A_YAPILDI) || {}, sekme = "cek", aktif = null, isaretli = [];
+    const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+    // Sayfadaki tablolar: satırları ve başlık sırası. Panelin kendisi taranmaz.
+    const basliklar = tablo => {
+      const tr = (tablo.tHead && tablo.tHead.rows.length ? tablo.tHead.rows[tablo.tHead.rows.length - 1] : null) || [...tablo.rows].find(r => r.querySelector("th"));
+      return tr ? [...tr.cells].map(c => norm(c.textContent)) : [];
+    };
+    function temizle() { for (const e of isaretli) { e.el.style.outline = e.o; e.el.style.backgroundColor = e.bg; e.el.removeAttribute("data-katipcrm"); } isaretli = []; }
+    function sayfadaGoster(sicil, ilk) {
+      temizle(); aktif = sicil;
+      const hedef = veri.liste.filter(x => x.sicil === sicil);
+      const sonuc = [];
+      for (const tablo of document.querySelectorAll("table")) {
+        const B = basliklar(tablo), iSure = B.findIndex(h => /calisma suresi/.test(h)), iOto = B.findIndex(h => /otomatik guncelleme/.test(h));
+        for (const tr of tablo.rows) {
+          if (tr.querySelector("th")) continue;
+          const hucre = [...tr.cells];
+          if (!hucre.some(td => td.textContent.replace(/[^0-9]/g, "") === sicil)) continue;
+          const rol = satirRolu(tr.textContent), h = hedef.find(x => x.rol === rol);
+          const sure = iSure >= 0 && hucre[iSure] ? sayi(hucre[iSure].textContent) : null;
+          const otoHam = iOto >= 0 && hucre[iOto] ? hucre[iOto].textContent.trim() : "";
+          sonuc.push({ rol, hedef: !!(h && h.cek), sure, oto: otoHam, h });
+          isaretli.push({ el: tr, o: tr.style.outline, bg: tr.style.backgroundColor });
+          tr.setAttribute("data-katipcrm", "1");
+          tr.style.outline = h && h.cek ? "3px solid #1E7A3C" : "2px dashed #B98B00";
+          tr.style.backgroundColor = h && h.cek ? "#E7F6EC" : "#FFF8E1";
+        }
+      }
+      if (ilk && isaretli[0]) isaretli[0].el.scrollIntoView({ block: "center" });
+      const kutu = kok.querySelector(`[data-sonuc="${sicil}"]`); if (!kutu) return;
+      if (!sonuc.length) { kutu.innerHTML = `<span class="uy">Bu sicil sayfada görünmüyor.</span> Katip'te "Hizmet Alan İşyeri SGK/DETSİS No" filtresine sicili yapıştırıp Filtrele'ye basın; satırlar kendiliğinden renklenir.`; return; }
+      kutu.innerHTML = sonuc.map(s => {
+        const sd = s.h && s.sure != null && s.h.simdi != null && s.sure !== +s.h.simdi ? ` <span class="uy">Katip'te şimdi ${s.sure} dk (listede ${esc(s.h.simdi)} dk): listeyi yenileyin</span>` : "";
+        return `<div class="r">${s.hedef ? '<span class="ok">Yeşil satır</span>' : "Sarı satır"}: ${esc(s.rol || "rol okunamadı")}${s.sure != null ? ", " + s.sure + " dk" : ""}${s.oto ? ", otomatik onay: " + esc(s.oto) : ""}${s.hedef ? " → çekilecek" : ""}${sd}</div>`;
+      }).join("") + `<div class="not">Yeşil satırı seçin, "1 Öğe Seçildi" yazısını ve asgari süreyi kontrol edip "Seçilenleri Asgari Süreye Çek"e kendiniz basın.</div>`;
+    }
+    let bekle = null;
+    const gozcu = new MutationObserver(m => { if (!aktif || m.every(x => host.contains(x.target) || (x.target.closest && x.target.closest("[data-katipcrm]") && x.type === "attributes"))) return;
+      clearTimeout(bekle); bekle = setTimeout(() => sayfadaGoster(aktif, false), 400); });
+    gozcu.observe(document.body, { childList: true, subtree: true });
+
+    function ciz() {
+      const ic = $("ic");
+      if (!veri) {
+        ic.innerHTML = `<div class="not">CRM'deki eşleştiricide raporu aldıktan sonra "Katip için listeyi kopyala"ya basın, sonra buraya yapıştırın (Ctrl+V).</div>
+          <textarea data-k="yapistir" placeholder="Listeyi buraya yapıştırın"></textarea><button class="d" data-k="yukle">Listeyi yükle</button><div class="not uy" data-k="hata"></div>`;
+        $("yukle").onclick = () => { try { veri = cekOku($("yapistir").value); yaz(A_CEK, veri); yapildi = {}; yaz(A_YAPILDI, yapildi); ciz(); } catch (e) { $("hata").textContent = e.message; } };
+        return;
+      }
+      const cekL = veri.liste.filter(x => x.cek), yokL = veri.liste.filter(x => !x.cek);
+      const gosterL = sekme === "cek" ? cekL : yokL;
+      const gruplar = []; for (const x of gosterL) { let g = gruplar.find(y => y.sicil === x.sicil); if (!g) gruplar.push(g = { sicil: x.sicil, firma: x.firma, l: [] }); g.l.push(x); }
+      const biten = gruplar.filter(g => yapildi[g.sicil]).length;
+      ic.innerHTML = `<div class="not">Liste ${esc(veri.tarih || "")} raporundan. Araç Katip'te hiçbir tuşa basmaz; seçimi ve "Seçilenleri Asgari Süreye Çek"i siz yaparsınız.</div>
+        <div class="sek"><button class="d ${sekme === "cek" ? "a" : ""}" data-k="s1">Çekilecek (${cekL.length})</button><button class="d ${sekme === "yok" ? "a" : ""}" data-k="s2">Onay izni yok (${yokL.length})</button></div>
+        <div class="not">${sekme === "cek" ? `${gruplar.length} sicil, ${biten} tanesi yapıldı olarak işaretli.` : "Otomatik onay izni olmayanlar: çekilirse karşı taraf onaylayana kadar bekler. Şimdilik çekmeyin."}</div>
+        ${gruplar.map(g => `<div class="s ${yapildi[g.sicil] ? "y" : ""}"><div class="f">${esc(g.firma)}</div><div class="n">${esc(g.sicil)}</div>
+          ${g.l.map(x => `<div class="r">${esc(x.rol)}: ${esc(x.simdi)} dk → ${esc(x.asgari)} dk (${esc(x.fark)} dk iner)${x.oto ? ", otomatik onay izni " + esc(x.oto.toLocaleLowerCase("tr")) : ""}</div>`).join("")}
+          <button class="d" data-kopya="${esc(g.sicil)}">Sicili kopyala</button><button class="d" data-goster="${esc(g.sicil)}">Sayfada göster</button>
+          ${sekme === "cek" ? `<label><input type="checkbox" data-yapildi="${esc(g.sicil)}" ${yapildi[g.sicil] ? "checked" : ""}> Yapıldı</label>` : ""}
+          <div data-sonuc="${esc(g.sicil)}"></div></div>`).join("") || '<div class="not">Liste boş.</div>'}
+        <button class="d" data-k="degistir">Listeyi değiştir</button>`;
+      $("s1").onclick = () => { sekme = "cek"; ciz(); }; $("s2").onclick = () => { sekme = "yok"; ciz(); };
+      $("degistir").onclick = () => { veri = null; aktif = null; temizle(); ciz(); };
+      ic.querySelectorAll("[data-kopya]").forEach(b => b.onclick = async () => {
+        const s = b.getAttribute("data-kopya");
+        try { await navigator.clipboard.writeText(s); b.textContent = "Kopyalandı"; } catch (e) { b.textContent = "Kopyalanamadı: elle seçin"; }
+        setTimeout(() => { b.textContent = "Sicili kopyala"; }, 1500);
+      });
+      ic.querySelectorAll("[data-goster]").forEach(b => b.onclick = () => sayfadaGoster(b.getAttribute("data-goster"), true));
+      ic.querySelectorAll("[data-yapildi]").forEach(c => c.onchange = () => { const s = c.getAttribute("data-yapildi"); if (c.checked) yapildi[s] = new Date().toISOString(); else delete yapildi[s]; yaz(A_YAPILDI, yapildi); ciz(); });
+      if (aktif) sayfadaGoster(aktif, false);
+    }
+    ciz();
+    window.__katipCrm = { surum: SURUM, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true };
+  }
+  if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
+  if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
 
   const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
   // v0.14.2: önbellek artımlı ama hiçbir proje 2 günden eski kalmaz. Her okumada 1 günü geçenlerin en eski yarısı ve 2 günü geçenlerin
@@ -1900,7 +2045,8 @@
         <div class="satir"><label class="anah"><input type="checkbox" data-k="tum" checked>Tüm aktif projeler</label><label class="anah"><input type="checkbox" data-k="yeniden">Önbelleği yenile</label></div>
         <div class="not" style="margin-top:4px">Tüm aktif projeler açıkken yalnız hekim ve yalnız DSP projeleri de gelir. Önbelleği yenile: projeler yeniden okunur (yavaş).</div></div>
       <div class="kart" data-kart="rapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: Katip_CRM_Eslestirme_<span data-k="tarih1"></span>.xlsx</div>
-        <div class="satir"><button class="d d1 buyuk" data-k="rapor" style="opacity:.55">Atama kontrolü raporunu indir</button></div></div>
+        <div class="satir"><button class="d d1 buyuk" data-k="rapor" style="opacity:.55">Atama kontrolü raporunu indir</button></div>
+        <div class="satir"><button class="d d2" data-k="cekkopya" disabled>Katip için listeyi kopyala</button><span class="not" data-k="cekbilgi">Rapordan sonra: aşağı çekilecekleri Katip'teki panele taşır.</span></div></div>
       <div class="kart" data-kart="gruprapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: <span data-k="tarih2"></span> &lt;firma&gt;_FIRMALAR_Katip_Guncel.xlsx</div>
         <div class="satir"><button class="d d1 buyuk" data-k="gruprapor" style="opacity:.55">Firma raporunu indir</button></div></div>
       <div class="kart" data-kart="persrapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: Personel_Kalan_Sure_<span data-k="tarih3"></span>.xlsx · Uzmanlar, Hekimler, DSP ayrı sayfalarda, süreler dakika.</div>
@@ -2282,6 +2428,10 @@
         sonuc.sayfalar.push({ ad: "CRM liste değişimi", satirlar: [["Durum (" + ot + " okumasına göre)", "Proje no", "Proje", "Müşteri"],
           ...crmDegisim.yeni.map(r => ["Yeni eklenen", ...r]), ...crmDegisim.cikan.map(r => ["Çıkan / pasife düşen", ...r])] });
       }
+      // Katip sayfasındaki panel için aşağı çekme listesi (T.C. yok). Pano ile taşınır.
+      cekL = cekListesi(sonuc); try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL })); } catch (e) { /* */ }
+      $("cekkopya").disabled = !cekL.length;
+      $("cekbilgi").textContent = cekL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok satırı hazır.` : "Aşağı çekilecek sözleşme yok.";
       const sade = sadelestir(sonuc);
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sade.sayfalar, sade.vurgu);
       const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
@@ -2298,6 +2448,14 @@
     $("rapor").disabled = false;
   };
 
+  let cekL = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v.liste : null; } catch (e) { return null; } })();
+  if (cekL && cekL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${cekL.filter(x => x.cek).length} çekilecek satır hazır.`; }
+  $("cekkopya").onclick = async () => {
+    if (!cekL || !cekL.length) { durumYaz("Önce raporu alın."); return; }
+    const metin = cekMetni(cekL, bugun);
+    try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
+    catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
+  };
   $("persdosya").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
