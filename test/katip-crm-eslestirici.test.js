@@ -165,9 +165,51 @@ t("Süre kontrolü: aşağı çekme yalnız onaylı sözleşmede, sicil sırası
   assert.deepStrictEqual(cek.map(x => x[4]), [S(31), S(32)], "sicil sırasıyla");
   assert.strictEqual(cek[1][14], "Onaylı"); assert.match(cek[1][13], /400 dk → 300 dk \(100 dk iner\)/);
   const bek = sk.find(x => x[4] === S(33)); assert.match(bek[0], /onaylı değil/); assert.strictEqual(bek[14], "Onay bekliyor");
-  assert.deepStrictEqual(r.sayilar.asagiCek, { satir: 2, igu: 160, ih: 0, dsp: 0 });
+  assert.deepStrictEqual(r.sayilar.asagiCek, { satir: 2, igu: 160, ih: 0, dsp: 0, otoVar: 0, otoYok: 0 });
   const oz = C.sadelestir(r).sayfalar.find(x => x.ad === "Özet").satirlar;
   assert.ok(oz.some(x => x[0] === "Asgariye çekilebilir" && /2 onaylı sözleşme.*uzman 160 dk/.test(x[1])));
+});
+t("Katip İSG Hizmet Sözleşmeleri dışa aktarımı: sicil başına çalışan, atalı roller, otomatik onay izni; T.C. okunmaz", () => {
+  if (!DEN) return;
+  // Katip "Süreç Yönetimi › İSG Hizmet Sözleşmeleri" kolonlarından bir kısmı (sırası Katip'teki gibi); uydurma veri.
+  const B = ["Sözleşme Süreç ID", "Sözleşme Adı", "Sözleşme ID", "Otomatik Güncelleme Onay İzni Var Mı", "Görevlendirilen Kişi TC",
+    "Görevlendirilen Kişi Ad Soyad", "Görevlendirilen Kişi Sertifika Tipi", "Sözleşme Tipi", "Çalışma Süresi", "Çalışma Periyodu",
+    "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Çalışan Sayısı", "Hizmet Alan İşyeri Tehlike Sınıfı",
+    "Sözleşme Statü", "Sözleşme Onay Durumu"];
+  const sat = (id, oto, kisi, tip, sure, sicil, calisan, statu, onay) => ["p" + id, "s", "ID" + id, oto, "99999999990", kisi, tip, "Kısmi", sure, "Aylık",
+    "ÖRNEK " + id, sicil, calisan, "Tehlikeli", statu, onay];
+  const devam = [B,
+    sat(1, "Evet", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", 400, S(41), 15, "Devam Ediyor", "Onaylandı"),
+    sat(2, "Hayır", "Uzman Bir", "B Sınıfı İş Güvenliği Uzmanı", 400, S(42), 15, "Devam Ediyor", "Onaylandı"),
+    sat(3, "Evet", "Hekim Bir", "İşyeri Hekimi", 150, S(41), 15, "Devam Ediyor", "Onaylandı"),
+    sat(4, "Evet", "Uzman İki", "C Sınıfı İş Güvenliği Uzmanı", 300, S(43), 15, "Sonlandırıldı", "Onaylandı")];
+  const fazla = [B, sat(1, "Evet", "Uzman Bir", "A Sınıfı İş Güvenliği Uzmanı", 400, S(41), 15, "Devam Ediyor", "Onaylandı")];
+  const hz = C.hizmetSozlesmeOku([{ ad: "Devam Eden", aoa: devam }, { ad: "Asgari Süreden Fazla", aoa: fazla }]);
+  assert.strictEqual(hz.satir, 4, "aynı sözleşme ID iki sekmede bir kez sayılır");
+  assert.deepStrictEqual([hz.otoVar, hz.otoYok], [3, 1]);
+  const ks = C.hizmetKayitlari(hz);
+  const k41 = ks.kayitlar.find(k => k.sicil === S(41));
+  assert.strictEqual(k41.calisan, 15); assert.strictEqual(k41.tehlike, "tehlikeli");
+  assert.deepStrictEqual([k41.roller.igu.length, k41.roller.ih.length, k41.roller.dsp.length], [1, 1, 0]);
+  assert.strictEqual(k41.roller.igu[0].ds, "aktif");
+  const k43 = ks.kayitlar.find(k => k.sicil === S(43));
+  assert.strictEqual(k43.roller.igu.length, 0); assert.strictEqual(k43.sonlanan.length, 1, "sonlanan sözleşme ayrı tutulur");
+  assert.ok(!JSON.stringify(ks).includes("99999999990"), "T.C. hiçbir kayda geçmez");
+  const pr = (id, sc, tur) => C.crmKaydi(crmProje(id, sc, { "Proje Türü": tur || "İş Güvenliği Uzmanı", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "15" }));
+  const r = C.raporHazirla([pr(141, S(41), "OSGB"), pr(142, S(42))], ks, { tarih: "2026-12-11" });
+  const sk = r.sayfalar.find(x => x.ad === "Süre Kontrolü").satirlar;
+  const u41 = sk.find(x => x[4] === S(41) && x[5] === "Uzman"), u42 = sk.find(x => x[4] === S(42));
+  assert.strictEqual(u41[0], "Fazla: asgariye çekilebilir"); assert.strictEqual(u41[15], "Var"); assert.match(u41[13], /Seçilenleri Asgari Süreye Çek/);
+  assert.match(u42[0], /otomatik onay izni yok/); assert.strictEqual(u42[15], "Yok");
+  assert.strictEqual(r.sayilar.asagiCek.otoYok, 1); assert.strictEqual(r.sayilar.katipKaynak, "hizmet");
+  const oz = C.sadelestir(r).sayfalar.find(x => x.ad === "Özet").satirlar;
+  assert.ok(oz.some(x => x[0] === "Katip kaynağı" && /Hizmet Sözleşmeleri/.test(x[1])));
+  assert.ok(oz.some(x => x[0] === "Asgariye çekilebilir" && /otomatik onay izni olmayan 1 sözleşme/i.test(x[1])));
+  // Otomasyon Excel'i ana kaynakken dışa aktarım yalnız otomatik onay iznini verir.
+  const esl0 = C.kolonEsle(katipBaslik, C.KATIP_ALANLAR);
+  const ka = C.katipKayitlari([[S(42), "ÖRNEK 2", 15, "Tehlikeli", "Uzman Bir", 400, "Onaylandı", "", "", "", "", "", "", ""]], esl0);
+  const r2 = C.raporHazirla([pr(142, S(42))], ka, { tarih: "2026-12-11", hizmet: hz });
+  assert.match(r2.sayfalar.find(x => x.ad === "Süre Kontrolü").satirlar.find(x => x[4] === S(42))[0], /otomatik onay izni yok/);
 });
 t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İşyeri Hekimi, Diğer Sağlık Personeli)", () => {
   const g = tur => C.gerekliRoller(C.crmKaydi(crmProje(200, S(20), { "Proje Türü": tur, "Proje Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "5" })), 5);
