@@ -306,7 +306,7 @@
     const sureEt = { igu: etiket(/(uzman).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), ih: etiket(/(doktor|hekim).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), dsp: "" };
     // CRM'de DSP alanı "Atanan Diğer Sağ. Per." ("İSG Profesyoneli Atama ve Hizmet Süreleri" başlığı altında) yalnız DSP atanacak projede açılır.
     return {
-      pid: p.pid, projeNo: p.projeNo || (p.pid ? "S" + p.pid : ""), proje: p.proje || "", musteri: p.musteri || "",
+      pid: p.pid, sonOkuma: p._t || 0, projeNo: p.projeNo || (p.pid ? "S" + p.pid : ""), proje: p.proje || "", musteri: p.musteri || "",
       sicil: sic.sicil, sicilHam: sic.ham, sicilSorun: sic.sorun,
       calisan: sayi(d(/calisan sayisi/)), tehlike: tehlikeKodu(d(/tehlike sinifi/)), tehlikeHam: d(/tehlike sinifi/),
       atamaTuru: d(/osgb atama turu/), projeTuru: d(/^proje turu/), birlestirme: d(/hizmet birlestirme/),
@@ -475,7 +475,7 @@
 
   // ---------- rapor sayfaları ----------
   const M1_BASLIK = ["CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "CRM çalışan sayısı",
-    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre"];
+    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre", "CRM son okuma"];
 
   function raporHazirla(crmList, katipSonuc, opts) {
     const o = opts || {};
@@ -495,6 +495,7 @@
     const sayfalar = [], vurgu = {};
     const isaret = (sayfa, r, c, renk) => { (vurgu[sayfa] = vurgu[sayfa] || []).push([r, c, renk || "sari"]); };
     const fmtTarih = d => d ? d.split("-").reverse().join(".") : "";
+    const okumaZamani = t => t ? new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
     // M1: Uzman / Hekim / DSP
     const m1 = {};
@@ -509,7 +510,7 @@
         const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
         rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
           // Süreler dakika olarak yazılır (İlker, 11 Aralık): CRM'deki saat 60 ile çarpılır.
-          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs]);
+          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs, okumaZamani(c.sonOkuma)]);
         const i = rows.length - 1;
         if (c.calisan != null && k.calisan != null && c.calisan !== k.calisan) { isaret(ad, i, 5); isaret(ad, i, 6); }
         if (!kk && ger[r]) isaret(ad, i, 7, "kirmizi");
@@ -522,10 +523,10 @@
     }
 
     // Eşleşmedi
-    const es = [["Taraf", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Neden", "Olası düzeltme (öneri, onaysız uygulanmaz)"]];
+    const es = [["Taraf", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Neden", "Olası düzeltme (öneri, onaysız uygulanmaz)", "CRM son okuma"]];
     for (const c of E.crmYalniz) {
       const neden = c.sicilSorun ? "CRM sicili: " + c.sicilSorun : "Bu sicil Katip Excel'inde yok (NACE değişmiş, atama yok ya da sicil hatalı olabilir)";
-      es.push(["CRM'de var, Katip'te yok", c.musteri, "", c.projeNo, c.proje, c.sicilHam, neden, sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje)]);
+      es.push(["CRM'de var, Katip'te yok", c.musteri, "", c.projeNo, c.proje, c.sicilHam, neden, sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje), okumaZamani(c.sonOkuma)]);
     }
     for (const k of E.katipYalniz) {
       const ozet = ROLLER.filter(r => rolVar(k, r)).map(r => ROL_AD[r] + ": " + (rolKisi(k, r) || "?")).join(" · ");
@@ -1058,8 +1059,9 @@
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici yalnızca MyBasicCRM içinde çalışır."); return; }
 
   const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
-  // v0.14.1: önbellek artımlı. Okunan proje 7 gün saklanır; listede satırı değişen ya da 7 günü geçen proje yeniden okunur (İlker, 11 Aralık).
-  const ESZAMANLI = 6, ONBELLEK_GUN = 7;
+  // v0.14.2: önbellek artımlı ama hiçbir proje 2 günden eski kalmaz. Her okumada 1 günü geçenlerin en eski yarısı ve 2 günü geçenlerin
+  // hepsi yeniden okunur; listede satırı değişen proje de yeniden okunur (İlker, 11 Aralık: "zararı varsa önle").
+  const ESZAMANLI = 6, ONBELLEK_GUN = 2, GUN_MS = 864e5;
   const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum", A_BIRIM = "katipCrm_v1_crmSureBirim", A_BOLGE = "katipCrm_v1_bolge", A_SUZGEC = "katipCrm_v1_bolgeSuzgec", A_LISTE = "katipCrm_v1_liste";
   const SORGU_TUR = {
     "Proje Aktivasyon Durumu | Aktif": { val: "Aktif", ftype: "0", id: "66", unit: "list", endval: null, option: null, mx: 0 },
@@ -1519,6 +1521,10 @@
       let karsi = 0, farkli = 0;
       for (const id of ids) { const e = ob[id], iz = satirIzi.get(id); if (e && e.iz && iz) { karsi++; if (e.iz !== iz) farkli++; } }
       const izGuvenli = karsi < 20 || farkli / karsi < 0.5;
+      const yaslilar = ids.filter(id => ob[id] && ob[id].v >= 2 && ob[id].p && simdi - ob[id].t >= GUN_MS).sort((a, b) => ob[a].t - ob[b].t);
+      // Dilim, son okumadan bu yana geçen süreyle orantılı: günde listenin yarısı tazelenir; aynı gün ikinci okuma çok az proje okur.
+      const sonOkumaT = (jsonOku(A_LISTE) || {}).t || 0, oran = Math.min(1, Math.max(0, (simdi - sonOkumaT) / GUN_MS));
+      const dilim = new Set(yaslilar.slice(0, Math.ceil(ids.length / 2 * oran)));
       const isci = async () => {
         while (!durdur && i < ids.length) {
           const pid = ids[i++];
@@ -1526,14 +1532,14 @@
           // v: önbellek biçimi. 2'den eski kayıtlarda Hizmet Kapsam Alanı yok, yeniden okunur (v0.12).
           let p = null, neden = "yeni";
           if (e && e.v >= 2 && e.p) {
-            if (simdi - e.t >= ONBELLEK_GUN * 864e5) neden = "eski";
+            if (simdi - e.t >= ONBELLEK_GUN * GUN_MS || dilim.has(pid)) neden = "eski";
             else if (izGuvenli && e.iz && iz && e.iz !== iz) neden = "degisti";
-            else { p = e.p; say.onbellek++; if (!e.iz && iz) e.iz = iz; }
+            else { p = Object.assign({}, e.p, { _t: e.t }); say.onbellek++; if (!e.iz && iz) e.iz = iz; }
           } else if (e) neden = "eski";
-          if (!p && okunan.has(pid)) { p = okunan.get(pid); ob[pid] = { t: Date.now(), p, v: 2, iz }; say[neden]++; }
-          if (!p) { try { p = await projeOku(pid); ob[pid] = { t: Date.now(), p, v: 2, iz }; say[neden]++; } catch (e2) { hata++; } }
+          if (!p && okunan.has(pid)) { const t = Date.now(); ob[pid] = { t, p: okunan.get(pid), v: 2, iz }; p = Object.assign({}, okunan.get(pid), { _t: t }); say[neden]++; }
+          if (!p) { try { const q = await projeOku(pid), t = Date.now(); ob[pid] = { t, p: q, v: 2, iz }; p = Object.assign({}, q, { _t: t }); say[neden]++; } catch (e2) { hata++; } }
           // Okuma yarıda kesilse de okunanlar kaybolmasın: her 25 projede önbellek kaydedilir.
-          if (p && ob[pid] && ob[pid].p === p && ++yaziliyor % 25 === 0) jsonYaz(A_CRM, ob);
+          if (p && ob[pid] && ob[pid].t >= simdi && ++yaziliyor % 25 === 0) jsonYaz(A_CRM, ob);
           // Süzgeçle gelen projede eski önbellek kaydında alan yoksa bölge değeri süzgeçten yazılır.
           if (p && suz && !crmKaydi(p).bolge) p = Object.assign({}, p, { alanlar: Object.assign({}, p.alanlar, { [suz.etiket || "Hizmet Kapsam Alanı"]: suz.val }) });
           if (p) sonuc.push(p);
@@ -1555,7 +1561,7 @@
         crmDegisim = { yeni: yeniler, cikan: cikanlar, onceki: onceki.t };
       }
       if (!durdur) { const kay = {}; ids.forEach(id => { kay[id] = kimlik(id); }); jsonYaz(A_LISTE, { an: listeAn, t: Date.now(), ids: kay }); }
-      const okumaOzeti = `\nBu okumada: ${say.onbellek} proje önbellekten geldi, ${say.yeni} yeni, ${say.degisti} CRM'de değişmiş, ${say.eski} 7 günü geçtiği için yeniden okundu.` +
+      const okumaOzeti = `\nBu okumada: ${say.onbellek} proje önbellekten geldi, ${say.yeni} yeni, ${say.degisti} CRM'de değişmiş, ${say.eski} proje tazelik için yeniden okundu (hiçbir proje 2 günden eski kalmaz).` +
         (crmDegisim && !crmDegisim.yeni.length && !crmDegisim.cikan.length ? "\nÖnceki okumaya göre proje listesi aynı." : crmDegisim ? `\nÖnceki okumaya göre ${crmDegisim.yeni.length} yeni proje, ${crmDegisim.cikan.length} listeden çıkan (pasife düşen) proje var; eşleştirme raporunda "CRM liste değişimi" sayfasında.` : "\nBu ilk kayıt: bir sonraki okumada yeni ve çıkan projeler ayrıca gösterilecek.") + onbellekUyari;
       let tumu = sonuc.map(crmKaydi);
       // Bölge: başka bölgenin projesi rapora alınmaz (süzgeç kurulamadıysa burada ayıklanır).
@@ -1667,6 +1673,42 @@
     } catch (e) { durumYaz("Hata: " + e.message); }
   };
 
+  async function uyusmazlariTazele(sonuc) {
+    const gunBasi = new Date(); gunBasi.setHours(0, 0, 0, 0);
+    const noIle = new Map(crm.map((c, i) => [String(c.projeNo), i]));
+    const hedef = new Set();
+    const M1 = new Set(ROLLER.map(r => ROL_AD[r]));
+    for (const sy of sonuc.sayfalar) {
+      const bas = sy.satirlar[0] || [];
+      const ci = bas.findIndex(h => /sipari[sş] no|^proje no$/i.test(String(h || "")));
+      if (ci < 0 || /^(Özet|İstatistik)$/.test(sy.ad)) continue;
+      const vr = new Set(((sonuc.vurgu || {})[sy.ad] || []).map(v => v[0]));
+      sy.satirlar.forEach((r, i) => {
+        if (!i || (M1.has(sy.ad) && !vr.has(i))) return;
+        const j = noIle.get(String(r[ci] == null ? "" : r[ci])); if (j != null) hedef.add(j);
+      });
+    }
+    const eski = [...hedef].filter(j => !crm[j].sonOkuma || crm[j].sonOkuma < gunBasi.getTime());
+    const sinir = 400, liste = eski.slice(0, sinir);
+    if (!liste.length) return { okunan: 0, kalan: 0 };
+    const ob = jsonOku(A_CRM) || {}; let k = 0, okunan = 0, hata = 0;
+    const isci = async () => {
+      while (k < liste.length) {
+        const j = liste[k++], c = crm[j];
+        durumYaz(`Rapor öncesi doğrulama: uyuşmazlık çıkan ${liste.length} proje CRM'den taze okunuyor (${okunan + hata}/${liste.length})…`);
+        try {
+          const q = await projeOku(c.pid), t = Date.now();
+          ob[c.pid] = Object.assign({}, ob[c.pid] || {}, { t, p: q, v: 2 });
+          let yeni = crmKaydi(Object.assign({}, q, { _t: t }));
+          if (!yeni.bolge && c.bolge) yeni = Object.assign({}, yeni, { bolge: c.bolge, bolgeEtiket: c.bolgeEtiket });
+          crm[j] = yeni; okunan++;
+        } catch (e) { hata++; }
+      }
+    };
+    await Promise.all(Array.from({ length: ESZAMANLI }, isci));
+    jsonYaz(A_CRM, ob);
+    return { okunan, kalan: eski.length - okunan };
+  }
   $("rapor").onclick = async () => {
     if (eksikAdim()) { durumYaz(eksikAdim()); return; }
     durumYaz("Rapor hazırlanıyor… (büyük dosyada birkaç saniye sürer)");
@@ -1682,7 +1724,12 @@
       // Önce eski geçmişle karşılaştırılır, sonra bugünkü durum geçmişe eklenir.
       localStorage.setItem(A_BIRIM, $("birim").value);
       const bolgeAn = $("bolge").value.trim();
-      const sonuc = raporHazirla(crm, ks, { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn });
+      const secenek = { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn };
+      let sonuc = raporHazirla(crm, ks, secenek);
+      // Uyuşmazlık çıkan ve bugün okunmamış CRM projeleri raporlanmadan önce CRM'den taze okunur, rapor yeniden hazırlanır (İlker, 11 Aralık).
+      const taze = await uyusmazlariTazele(sonuc);
+      if (taze.okunan) sonuc = raporHazirla(crm, ks, secenek);
+      if (taze.kalan) uyarilar.push(`${taze.kalan} uyuşmaz proje bugün taze okunamadı; "CRM son okuma" kolonuna bakın.`);
       if (crmDegisim && (crmDegisim.yeni.length || crmDegisim.cikan.length)) {
         const ot = new Date(crmDegisim.onceki || 0).toLocaleDateString("tr-TR");
         sonuc.sayfalar.push({ ad: "CRM liste değişimi", satirlar: [["Durum (" + ot + " okumasına göre)", "Proje no", "Proje", "Müşteri"],
