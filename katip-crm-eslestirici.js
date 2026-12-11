@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.14";
+  const SURUM = "0.14.1";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -1052,8 +1052,9 @@
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici yalnızca MyBasicCRM içinde çalışır."); return; }
 
   const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
-  const ESZAMANLI = 4, ONBELLEK_SAAT = 20;
-  const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum", A_BIRIM = "katipCrm_v1_crmSureBirim", A_BOLGE = "katipCrm_v1_bolge", A_SUZGEC = "katipCrm_v1_bolgeSuzgec";
+  // v0.14.1: önbellek artımlı. Okunan proje 7 gün saklanır; listede satırı değişen ya da 7 günü geçen proje yeniden okunur (İlker, 11 Aralık).
+  const ESZAMANLI = 6, ONBELLEK_GUN = 7;
+  const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum", A_BIRIM = "katipCrm_v1_crmSureBirim", A_BOLGE = "katipCrm_v1_bolge", A_SUZGEC = "katipCrm_v1_bolgeSuzgec", A_LISTE = "katipCrm_v1_liste";
   const SORGU_TUR = {
     "Proje Aktivasyon Durumu | Aktif": { val: "Aktif", ftype: "0", id: "66", unit: "list", endval: null, option: null, mx: 0 },
     "Proje Türü | OSGB": { val: "OSGB", ftype: "0", id: "9", unit: "list", endval: null, option: null, mx: 0 },
@@ -1086,6 +1087,18 @@
     throw new Error("Okunamadı: " + url);
   };
   const html = t => new DOMParser().parseFromString(t, "text/html");
+  // Liste satırının özeti: satırda görünen bir bilgi değişirse proje yeniden okunur (CRM'de değişiklik tarihi listede yok).
+  const satirIzi = new Map();
+  const izAl = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + "." + t.length; };
+  function satirIzleri(govde) {
+    const re = /selectjob\.php\?aid=(\d+)/g, yer = []; let m;
+    while ((m = re.exec(govde))) if (!yer.length || yer[yer.length - 1].id !== m[1]) yer.push({ id: m[1], i: m.index });
+    yer.forEach((y, k) => {
+      let parca = govde.slice(y.i, k + 1 < yer.length ? yer[k + 1].i : govde.length);
+      const tr = parca.search(/<\/tr>/i); if (tr > 0) parca = parca.slice(0, tr);
+      satirIzi.set(y.id, izAl(parca.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()));
+    });
+  }
   async function projeListesi(sorgu, durdu, tekSayfa) {
     const liste = new Map(); let previous = 0, sayfa = 0;
     while (!durdu()) {
@@ -1094,7 +1107,7 @@
       const t = await al("/qv_jobs_ajax.php", { method: "POST", body });
       const [govde, baslik = ""] = t.split(":-:-:");
       const ids = [...new Set((govde.match(/selectjob\.php\?aid=(\d+)/g) || []).map(s => s.split("=")[1]))];
-      ids.forEach(id => liste.set(id, true));
+      ids.forEach(id => liste.set(id, true)); try { satirIzleri(govde); } catch (e) {}
       const m = baslik.match(/previous=(\d+)/); const endof = /endof=1/.test(baslik);
       durumYaz(`CRM proje listesi alınıyor… ${liste.size}`);
       if (tekSayfa || !ids.length || endof || !m || +m[1] === previous) break;
@@ -1377,7 +1390,7 @@
   };
   $("kapat").onclick = () => { kutu.style.display = "none"; };
 
-  let crm = null, katip = null, pers = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR, crmBolge = null;
+  let crm = null, katip = null, pers = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR, crmBolge = null, crmDegisim = null;
   const bugun = gun(new Date());
 
   (async () => {
@@ -1413,9 +1426,10 @@
 
   $("crm").onclick = async () => {
     if (okunuyor) { durumYaz("CRM okuması zaten sürüyor. İlerleme bu kutuda ve düğmenin üstünde yazar; bitmesini bekleyin."); return; }
-    okunuyor = true; durdur = false; $("crm").disabled = true; $("crm").textContent = "Okunuyor…"; $("dur").disabled = false;
+    okunuyor = true; durdur = false; $("crm").disabled = true; $("crm").textContent = "Okunuyor…"; $("dur").disabled = false; $("yeniden").disabled = true;
     try {
-      const ob = $("yeniden").checked ? {} : (jsonOku(A_CRM) || {});
+      const bastan = $("yeniden").checked;
+      const ob = bastan ? {} : (jsonOku(A_CRM) || {});
       const simdi = Date.now();
       const sorgu = $("tum").checked ? SORGU_TUM : SORGU_TUR, bolgeAn = $("bolge").value.trim();
       let ids, okunan = new Map(), suz = null, tumSay = 0;
@@ -1432,14 +1446,27 @@
       }
       else ids = await projeListesi(sorgu, () => durdur);
       if (!ids.length) throw new Error("Proje listesi boş geldi. Sipariş / Proje sayfasını bir kez açıp tekrar deneyin.");
-      const sonuc = []; let i = 0, hata = 0;
+      const sonuc = []; let i = 0, hata = 0, yaziliyor = 0;
+      const say = { onbellek: 0, yeni: 0, degisti: 0, eski: 0 };
+      // Satır özeti her çalıştırmada değişiyorsa (ör. satırda saat varsa) güvenilmez sayılır; o zaman yalnız 7 gün kuralı geçer.
+      let karsi = 0, farkli = 0;
+      for (const id of ids) { const e = ob[id], iz = satirIzi.get(id); if (e && e.iz && iz) { karsi++; if (e.iz !== iz) farkli++; } }
+      const izGuvenli = karsi < 20 || farkli / karsi < 0.5;
       const isci = async () => {
         while (!durdur && i < ids.length) {
           const pid = ids[i++];
+          const e = ob[pid], iz = satirIzi.get(pid) || "";
           // v: önbellek biçimi. 2'den eski kayıtlarda Hizmet Kapsam Alanı yok, yeniden okunur (v0.12).
-          let p = ob[pid] && ob[pid].v >= 2 && simdi - ob[pid].t < ONBELLEK_SAAT * 3600e3 ? ob[pid].p : null;
-          if (!p && okunan.has(pid)) { p = okunan.get(pid); ob[pid] = { t: Date.now(), p, v: 2 }; }
-          if (!p) { try { p = await projeOku(pid); ob[pid] = { t: Date.now(), p, v: 2 }; } catch (e) { hata++; } }
+          let p = null, neden = "yeni";
+          if (e && e.v >= 2 && e.p) {
+            if (simdi - e.t >= ONBELLEK_GUN * 864e5) neden = "eski";
+            else if (izGuvenli && e.iz && iz && e.iz !== iz) neden = "degisti";
+            else { p = e.p; say.onbellek++; if (!e.iz && iz) e.iz = iz; }
+          } else if (e) neden = "eski";
+          if (!p && okunan.has(pid)) { p = okunan.get(pid); ob[pid] = { t: Date.now(), p, v: 2, iz }; say[neden]++; }
+          if (!p) { try { p = await projeOku(pid); ob[pid] = { t: Date.now(), p, v: 2, iz }; say[neden]++; } catch (e2) { hata++; } }
+          // Okuma yarıda kesilse de okunanlar kaybolmasın: her 25 projede önbellek kaydedilir.
+          if (p && ob[pid] && ob[pid].p === p && ++yaziliyor % 25 === 0) jsonYaz(A_CRM, ob);
           // Süzgeçle gelen projede eski önbellek kaydında alan yoksa bölge değeri süzgeçten yazılır.
           if (p && suz && !crmKaydi(p).bolge) p = Object.assign({}, p, { alanlar: Object.assign({}, p.alanlar, { [suz.etiket || "Hizmet Kapsam Alanı"]: suz.val }) });
           if (p) sonuc.push(p);
@@ -1449,7 +1476,20 @@
       await Promise.all(Array.from({ length: ESZAMANLI }, isci));
       const idSet = new Set(ids);
       for (const k of Object.keys(ob)) if (!idSet.has(k)) delete ob[k];
-      if (!jsonYaz(A_CRM, ob)) durumYaz("Uyarı: önbellek kaydedilemedi (tarayıcı alanı dolu); bir sonraki okuma yavaş olur.");
+      const onbellekUyari = jsonYaz(A_CRM, ob) ? "" : "\nUyarı: önbellek kaydedilemedi (tarayıcı alanı dolu); bir sonraki okuma yavaş olur.";
+      // Önceki tam okumaya göre listeye yeni giren ve listeden çıkan (pasife düşen ya da silinen) projeler. Sayıya değil proje kimliğine bakılır.
+      const listeAn = JSON.stringify([$("tum").checked, bolgeAn]);
+      const onceki = jsonOku(A_LISTE);
+      const kimlik = id => { const q = ob[id] && ob[id].p; if (!q) return (onceki && onceki.ids && onceki.ids[id]) || ["S" + id, "", ""]; const c = crmKaydi(q); return [c.projeNo, c.proje, c.musteri]; };
+      crmDegisim = null;
+      if (onceki && onceki.an === listeAn && onceki.ids) {
+        const yeniler = ids.filter(id => !onceki.ids[id]).map(kimlik);
+        const cikanlar = Object.keys(onceki.ids).filter(id => !idSet.has(id)).map(id => onceki.ids[id]);
+        crmDegisim = { yeni: yeniler, cikan: cikanlar, onceki: onceki.t };
+      }
+      if (!durdur) { const kay = {}; ids.forEach(id => { kay[id] = kimlik(id); }); jsonYaz(A_LISTE, { an: listeAn, t: Date.now(), ids: kay }); }
+      const okumaOzeti = `\nBu okumada: ${say.onbellek} proje önbellekten geldi, ${say.yeni} yeni, ${say.degisti} CRM'de değişmiş, ${say.eski} 7 günü geçtiği için yeniden okundu.` +
+        (crmDegisim && !crmDegisim.yeni.length && !crmDegisim.cikan.length ? "\nÖnceki okumaya göre proje listesi aynı." : crmDegisim ? `\nÖnceki okumaya göre ${crmDegisim.yeni.length} yeni proje, ${crmDegisim.cikan.length} listeden çıkan (pasife düşen) proje var; eşleştirme raporunda "CRM liste değişimi" sayfasında.` : "\nBu ilk kayıt: bir sonraki okumada yeni ve çıkan projeler ayrıca gösterilecek.") + onbellekUyari;
       let tumu = sonuc.map(crmKaydi);
       // Bölge: başka bölgenin projesi rapora alınmaz (süzgeç kurulamadıysa burada ayıklanır).
       const bolgeDisi = bolgeAn ? tumu.filter(c => bolgeDurumu(c, bolgeAn) === "dis").length : 0;
@@ -1462,11 +1502,16 @@
       const sureYok = ["igu", "ih"].filter(r => !crm.some(c => c.sureEtiket[r]));
       $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""}`;
       durumYaz(`CRM: ${crm.length} aktif İSG projesi.${disarida ? ` ${disarida} proje İSG dışı türde olduğu için alınmadı.` : ""} ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
-        (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : "") + bolgeOzeti());
+        (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : "") + bolgeOzeti() + okumaOzeti);
     } catch (e) { durumYaz("Hata: " + e.message); }
-    okunuyor = false; $("crm").disabled = false; $("crm").textContent = "CRM projelerini oku"; $("dur").disabled = true; hazirMi();
+    okunuyor = false; $("crm").disabled = false; $("crm").textContent = "CRM projelerini oku"; $("dur").disabled = true; $("yeniden").disabled = false; if (!durdur) $("yeniden").checked = false; hazirMi();
   };
   $("dur").onclick = () => { durdur = true; };
+  // "Önbelleği yenile" yanlışlıkla basılıp işi bozmasın: okuma sürerken kapalı, işaretlenince onay ister (İlker, 11 Aralık).
+  $("yeniden").onchange = () => {
+    if (okunuyor) { $("yeniden").checked = false; return; }
+    if ($("yeniden").checked && !(typeof window.confirm === "function" && window.confirm("Tüm okunanlar silinip CRM projeleri baştan okunacak. Bu uzun sürer. Emin misiniz?"))) $("yeniden").checked = false;
+  };
   function bolgeOzeti() {
     if (!crm || !crmBolge) return crm ? "\nBölge boş bırakıldı: tüm bölgelerin projeleri okundu." : "";
     const B = crmBolge;
@@ -1571,6 +1616,11 @@
       localStorage.setItem(A_BIRIM, $("birim").value);
       const bolgeAn = $("bolge").value.trim();
       const sonuc = raporHazirla(crm, ks, { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn });
+      if (crmDegisim && (crmDegisim.yeni.length || crmDegisim.cikan.length)) {
+        const ot = new Date(crmDegisim.onceki || 0).toLocaleDateString("tr-TR");
+        sonuc.sayfalar.push({ ad: "CRM liste değişimi", satirlar: [["Durum (" + ot + " okumasına göre)", "Proje no", "Proje", "Müşteri"],
+          ...crmDegisim.yeni.map(r => ["Yeni eklenen", ...r]), ...crmDegisim.cikan.map(r => ["Çıkan / pasife düşen", ...r])] });
+      }
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sonuc.sayfalar, sonuc.vurgu);
       $("adim3").classList.add("ok");
       const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
