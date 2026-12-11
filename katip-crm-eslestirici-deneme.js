@@ -1921,9 +1921,14 @@
   // TARAYICI: CRM okuma, Excel okuma/yazma, panel
   // =====================================================================
   // Aynı sürüm açıksa gösterilir; başka sürüm açıksa (ör. deneme yer imi) eski panel kaldırılıp bu sürüm açılır.
+  // Deneme sürüm numarası artırılmadan güncellenir: aynı sayfada yer imine yeniden basınca eski kod gösterilmesin diye yüklenen
+  // dosyanın adresi (commit) de karşılaştırılır (İlker'in 11 Aralık 22:16 raporu, sayfa yenilenmeden önceki kodla üretilmişti).
+  const KAYNAK = (() => { try { return (document.currentScript && document.currentScript.src) || ""; } catch (e) { return ""; } })();
   if (window.__katipCrm) {
-    if (window.__katipCrm.surum === SURUM) { window.__katipCrm.goster(); return; }
-    const eski = document.getElementById("katip-crm-host"); if (eski) eski.remove();
+    if (window.__katipCrm.surum === SURUM && (window.__katipCrm.kaynak || "") === KAYNAK) { window.__katipCrm.goster(); return; }
+    if (window.__katipCrm.okunuyor && window.__katipCrm.okunuyor()) { alert("Eşleştiricinin yeni sürümü var, ama açık panelde CRM okuması sürüyor. Okuma bitince sayfayı yenileyip yer imine yeniden basın."); window.__katipCrm.goster(); return; }
+    if (window.__katipCrm.kapat) try { window.__katipCrm.kapat(); } catch (e) { /* */ }
+    for (const id of ["katip-crm-host", "katip-crm-katip-host"]) { const eski = document.getElementById(id); if (eski) eski.remove(); }
   }
   // ---------- Katip sayfasında çalışan kısım (deneme) ----------
   // İlker, 11 Aralık: aşağı çekme Katip'in içinden, sicil sicil yapılır; "Seçilenleri Asgari Süreye Çek"e İlker basar.
@@ -1954,6 +1959,24 @@
     const $ = k => kok.querySelector(`[data-k="${k}"]`);
     $("kapat").onclick = () => { gozcu.disconnect(); gozcuC.disconnect(); temizle(); host.remove(); };
     $("kucult").onclick = () => { const ic = $("ic"); ic.style.display = ic.style.display === "none" ? "" : "none"; };
+    // Sürükleme (İlker, 11 Aralık 22:17: "taşıyamıyorum"): başlık çubuğundan tutulup taşınır; konum bu tarayıcıda hatırlanır.
+    const A_KPANEL = "katipCrm_v1_katipPanel";
+    const kYerlestir = (x, y) => {
+      const w = host.offsetWidth || 380, vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+      host.style.left = Math.max(0, Math.min(x, vw - Math.min(w, vw))) + "px"; host.style.top = Math.max(0, Math.min(y, vh - 50)) + "px";
+      host.style.right = "auto"; host.style.bottom = "auto";
+    };
+    (() => { const k = oku(A_KPANEL); if (k && typeof k.x === "number") kYerlestir(k.x, k.y); })();
+    const kBar = kok.querySelector(".b"); kBar.style.cursor = "move"; kBar.title = "Tutup sürükleyerek taşıyın";
+    kBar.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || (e.target.closest && e.target.closest("button"))) return;
+      const r = host.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      const tasi = ev => kYerlestir(ev.clientX - dx, ev.clientY - dy);
+      const birak = () => { document.removeEventListener("pointermove", tasi); document.removeEventListener("pointerup", birak);
+        if (host.style.left) yaz(A_KPANEL, { x: Math.round(parseFloat(host.style.left)), y: Math.round(parseFloat(host.style.top)) }); };
+      document.addEventListener("pointermove", tasi); document.addEventListener("pointerup", birak);
+      e.preventDefault();
+    });
     let veri = oku(A_CEK), yapildi = oku(A_YAPILDI) || {}, sekme = "cek", aktif = null, isaretli = [];
     const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -2218,7 +2241,8 @@
     }
     ktCiz(); ktTara();
     ciz(); canliCoklu();
-    window.__katipCrm = { surum: SURUM, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true };
+    window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
+      kapat: () => { gezDur = true; gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
@@ -3260,6 +3284,6 @@
     if (parca.length) durumYaz(`Hazır. Önceki okumalar yüklendi: ${parca.join(", ")}. Yenilemek isterseniz ilgili adımda yeniden okuyun ya da yeni dosya seçin.`);
   };
   window.__katipCrmYuklendi = geriYukle();
-  window.__katipCrm = { surum: SURUM, goster: () => { kutu.style.display = "flex"; }, _cekirdek: CEKIRDEK };
+  window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { kutu.style.display = "flex"; }, okunuyor: () => okunuyor, _cekirdek: CEKIRDEK };
   durumYaz("Hazır. Yapacağınız işi seçin.");
 })();
