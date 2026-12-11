@@ -13,17 +13,57 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.16-deneme";
+  const SURUM = "0.17-deneme";
   const SICIL_UZUNLUK = 26;
 
+  // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
+  // atanacaklar, DSP uyarısı ve şantiye raporu yalnız bu tabloyu kullanır. Mevzuat değişirse yalnız burası güncellenir.
+  const MEVZUAT = {
+    surum: "2026-12-11",
+    okunma: "11.12.2026",
+    kaynak: "mevzuat.gov.tr: İSG Hizmetleri Yönetmeliği md.5 (RG 29.12.2012/28512, son değişiklik RG 4.2.2024/32450); " +
+      "İş Güvenliği Uzmanları Yönetmeliği md.12 (RG 30.4.2015/29342 değişikliğiyle); " +
+      "İşyeri Hekimi ve Diğer Sağlık Personeli Yönetmeliği md.12, md.14, md.19 (RG 20.7.2013/28713, RG 18.12.2014/29209 değişikliğiyle)",
+    // Çalışan başına aylık asgari dakika.
+    dakika: { igu: { az: 10, tehlikeli: 20, cok: 40 }, ih: { az: 5, tehlikeli: 10, cok: 15 } },
+    // Her bu kadar çalışan için bir tam zamanlı kişi; artan çalışan dakika kuralıyla.
+    tamZamanliBlok: { igu: { az: 1000, tehlikeli: 500, cok: 250 }, ih: { az: 2000, tehlikeli: 1000, cok: 750 } },
+    tamZamanliDk: 11700,
+    // DSP: yalnız çok tehlikeli, 10 ve üzeri çalışan; tam zamanlı işyeri hekimi gereken işyerinde gerekmez (Hekim Yön. md.14/2, md.19/2).
+    dsp: { sinif: "cok", esik: 10, kademe: [{ en: 10, dk: 10 }, { en: 50, dk: 15 }, { en: 250, dk: 20 }] }
+  };
   const VARSAYILAN_KURALLAR = {
-    surum: "yerleşik",
-    kaynak: "İSG Hizmetleri Yönetmeliği çalışma süreleri (yerleşik kopya)",
-    dakika_calisan_basina_ay: { igu: { az: 10, tehlikeli: 20, cok: 40 }, ih: { az: 5, tehlikeli: 10, cok: 15 }, dsp: { cok: 10 } },
-    dsp_calisan_esigi: 10,
-    hekim_tam_zamanli_dk: 11700,
+    surum: MEVZUAT.surum,
+    kaynak: MEVZUAT.kaynak,
+    dakika_calisan_basina_ay: { igu: MEVZUAT.dakika.igu, ih: MEVZUAT.dakika.ih, dsp: { cok: 10 } },
+    dsp_calisan_esigi: MEVZUAT.dsp.esik,
+    hekim_tam_zamanli_dk: MEVZUAT.tamZamanliDk,
+    mevzuat: MEVZUAT,
     notlar: []
   };
+  const mevz = K => (K && K.mevzuat) || MEVZUAT;
+  function dspBirim(n, M) { let d = 0; for (const x of (M || MEVZUAT).dsp.kademe) if (n >= x.en) d = x.dk; return d; }
+  function dspGerekliMi(sinif, n, M) {
+    M = M || MEVZUAT;
+    return sinif === M.dsp.sinif && n != null && n >= M.dsp.esik && !(n >= M.tamZamanliBlok.ih[sinif]);
+  }
+  // Asgari görevlendirme: tam zamanlı kişi sayısı + artan çalışan için dakika. null: hesaplanamaz.
+  function asgariGorev(rol, sinif, n, M) {
+    M = M || MEVZUAT;
+    if (n == null || !sinif) return null;
+    if (rol === "dsp") {
+      if (!dspGerekliMi(sinif, n, M)) return { gerekmez: true, tam: 0, dk: 0, birim: 0 };
+      const b = dspBirim(n, M); return { tam: 0, dk: n * b, birim: b };
+    }
+    const birim = M.dakika[rol] && M.dakika[rol][sinif];
+    if (!birim) return null;
+    const blok = M.tamZamanliBlok[rol] && M.tamZamanliBlok[rol][sinif];
+    const tam = blok ? Math.floor(n / blok) : 0;
+    return { tam, dk: (n - tam * (blok || 0)) * birim, birim };
+  }
+  const MEVZUAT_OZET = "Uzman: çalışan başına ayda az tehlikeli 10, tehlikeli 20, çok tehlikeli 40 dk; her 1000 / 500 / 250 çalışanda bir tam zamanlı uzman. " +
+    "Hekim: 5 / 10 / 15 dk; her 2000 / 1000 / 750 çalışanda bir tam zamanlı hekim. " +
+    "DSP: yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda; 10–49 çalışan 10 dk, 50–249 çalışan 15 dk, 250 ve üzeri 20 dk; tam zamanlı hekim gereken işyerinde gerekmez.";
 
   const normHam = s => String(s == null ? "" : s).toLocaleLowerCase("tr").replace(/ı/g, "i").replace(/ğ/g, "g").replace(/ü/g, "u")
     .replace(/ş/g, "s").replace(/ö/g, "o").replace(/ç/g, "c").replace(/i̇/g, "i").normalize("NFD").replace(/[̀-ͯ]/g, "")
@@ -337,8 +377,9 @@
       sure: { igu: sureEt.igu ? sayi(A[sureEt.igu]) : null, ih: sureEt.ih ? sayi(A[sureEt.ih]) : null, dsp: sureEt.dsp ? sayi(A[sureEt.dsp]) : null },
       // CRM'de "İsg Katip Uzman/Hekim/Dsp Onay Durumu" alanları (Onaylı / Gerekli Değil / Firma Onayında), İlker'in 25 Kasım raporu.
       katipOnay: { igu: d(/katip.*uzman.*onay|katip.*onay.*uzman/), ih: d(/katip.*(hekim|doktor).*onay|katip.*onay.*(hekim|doktor)/), dsp: d(/katip.*(dsp|diger sag).*onay|katip.*onay.*(dsp|diger sag)/) },
-      // DSP alanı açık ama "Gerekli Değil" yazıyorsa DSP beklenmez.
-      dspAcik: !!etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/) && !/(gerekli degil|kapsam disi)/.test(norm(dspHam)),
+      // DSP alanı yalnız içinde bir isim (ya da "Planlanıyor") yazıyorsa DSP beklenir. Alan neredeyse her projede boş duruyor;
+      // boş alan DSP gereği sayılınca Atama Süzgeci her projeye "DSP atanacak" diyordu (İlker, 11 Aralık). "Gerekli Değil" de beklenmez.
+      dspAcik: !!etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/) && !/(gerekli degil|kapsam disi)/.test(norm(dspHam)) && !BOS_DEGER.test(norm(dspHam)) && !!norm(dspHam),
       bayi: bayiBilgisi(A), bayiOkundu: !!p.bk,
       sureEtiket: sureEt, dspEtiket: etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/)
     };
@@ -374,7 +415,7 @@
   }
 
   // OSGB = uzman + hekim; çok tehlikeli ve eşik üstü çalışanda DSP de. Yalnız İSG = uzman, yalnız hekim = hekim.
-  function gerekliRoller(c, katipCalisan, kurallar) {
+  function gerekliRoller(c, katipCalisan, kurallar, katipTehlike) {
     const K = kurallar || VARSAYILAN_KURALLAR;
     // CRM "Proje Türü": OSGB = uzman + hekim; İş Güvenliği Uzmanı = uzman; İşyeri Hekimi = hekim; Diğer Sağlık Personeli = yalnız DSP (İlker, 11 Aralık).
     const t = norm(c.atamaTuru), pt = norm(c.projeTuru);
@@ -386,8 +427,11 @@
     if (/(kapsam disi|gerekli degil)/.test(norm(c.ham && c.ham.igu))) igu = false;
     if (/(kapsam disi|gerekli degil)/.test(norm(c.ham && c.ham.ih))) ih = false;
     const n = katipCalisan != null ? katipCalisan : c.calisan;
-    // DSP: yalnız DSP projesi; ya da OSGB + çok tehlikeli + eşik üstü çalışan; ya da CRM'de "Atanan Diğer Sağ. Per." alanı açılmış (alan yalnız DSP atanacaksa açılır).
-    const dsp = yalnizDsp || (igu && ih && c.tehlike === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10)) || !!c.dspAcik;
+    // DSP: yalnız DSP projesi; ya da hekim hizmeti alan işyerinde mevzuat DSP istiyorsa (çok tehlikeli, 10 ve üzeri çalışan, tam zamanlı hekim gerekmiyor).
+    // İlker (11 Aralık): "DSP sadece çok tehlikeli sınıf 10 kişi ve üzeri firmalarda atama yapılıyor." CRM'de DSP alanının açık olması tek başına DSP gerektirmez.
+    // Tehlike sınıfı: Katip'teki; Katip'te yoksa CRM'deki. Çok tehlikeli projenin taşeronu (CRM çok, Katip daha düşük) proje sınıfıyla değerlendirilir.
+    const sinif = (c.tehlike === "cok" ? "cok" : "") || katipTehlike || c.tehlike || "";
+    const dsp = yalnizDsp || (ih && dspGerekliMi(sinif, n, mevz(K)));
     return { igu, ih, dsp, kaynak };
   }
 
@@ -529,7 +573,7 @@
         h === "Katip'teki süre" ? "Katip'teki süre (dk)" :
         h === "CRM'deki süre" ? (r === "dsp" ? "CRM'deki süre (CRM'de DSP süre alanı yok)" : birim === "saat" ? "CRM'deki süre (dk; CRM'de saat, ×60)" : birim === "dk" ? "CRM'deki süre (dk)" : "CRM'deki süre (birimi seçilmedi, karşılaştırılmadı)") : h)];
       for (const { c, k } of E.eslesen) {
-        const ger = gerekliRoller(c, k.calisan, K);
+        const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
         if (!ger[r] && !rolVar(k, r) && !c.kisi[r]) continue;
         const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
         rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
@@ -567,7 +611,7 @@
       "Katip'teki değer", "CRM'deki değer", "Süre farkı (dk, Katip − CRM)", "CRM son okuma"]];
     const suSatir = [];
     for (const { c, k } of E.eslesen) {
-      const ger = gerekliRoller(c, k.calisan, K);
+      const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
       const ortak = [c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil];
       for (const r of ROLLER) {
         const kk = rolKisi(k, r) || "", ck = c.kisi[r] || "";
@@ -607,11 +651,11 @@
     let n1 = 0;
     for (const { c, k } of E.eslesen) {
       if (bayiMi(c)) continue;
-      const ger = gerekliRoller(c, k.calisan, K);
+      const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
       for (const r of ROLLER) if (ger[r] && !rolVar(k, r)) {
         n1++;
         const bek = k.sonlanan.filter(s => s.rol === r).length ? "Bu rolde sonlanmış sözleşme var" : "";
-        const dspAlanYok = r === "dsp" && !c.dspAcik ? (c.dspEtiket ? "CRM'de DSP alanında \"Gerekli Değil\" yazıyor" : "CRM'de DSP alanı (Atanan Diğer Sağ. Per.) açılmamış") : "";
+        const dspAlanYok = r === "dsp" && !c.dspAcik ? (c.dspEtiket ? (/(gerekli degil|kapsam disi)/.test(norm(c.ham.dsp)) ? "CRM'de DSP alanında \"Gerekli Değil\" yazıyor" : "CRM'de DSP alanı (Atanan Diğer Sağ. Per.) boş") : "CRM'de DSP alanı (Atanan Diğer Sağ. Per.) açılmamış") : "";
         hk.push(["", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], [`CRM'e göre gerekli (${ger.kaynak || "kural"})`, dspAlanYok, bek].filter(Boolean).join(". ")]);
       }
     }
@@ -670,32 +714,50 @@
     if (!n4) hk.push(["", "Yok", "", "", "", "", ""]);
     sayfalar.push({ ad: "Haftalık Kontrol", satirlar: hk, bolumler: true });
 
-    // M3: süre kontrolü (2. aşama)
+    // M3: süre kontrolü (2. aşama). Asgari süre koddaki MEVZUAT tablosundan: çalışan × dakika, büyük işyerinde tam zamanlı kişi.
     const sk = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM proje sınıfı", "Katip sınıfı",
-      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Fark (dk)", "Not"]];
-    const dk = K.dakika_calisan_basina_ay || {};
+      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Süreye denk gelen çalışan", "Fark (dk)", "Not"]];
+    const M = mevz(K);
     const skSatir = [];
     for (const { c, k } of E.eslesen) {
-      const ger = gerekliRoller(c, k.calisan, K);
+      const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
       for (const r of ROLLER) {
         if (!rolVar(k, r)) continue;
-        const sinif = c.tehlike || k.tehlike;
-        const birim = dk[r] && dk[r][sinif];
+        // Çok tehlikeli projenin taşeronu proje sınıfıyla; diğerleri Katip sınıfıyla (Katip'te yoksa CRM).
+        const sinif = (c.tehlike === "cok" ? "cok" : "") || k.tehlike || c.tehlike;
+        const a = asgariGorev(r, sinif, k.calisan, M);
         const ks = rolSure(k, r);
-        if (k.calisan == null || !birim || ks == null) {
-          if (ger[r]) skSatir.push([9, "Hesaplanamadı", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan, "", ks,
-            "", [k.calisan == null ? "çalışan sayısı yok" : "", !birim ? "tehlike sınıfı yok ya da bu rol için kural yok" : "", ks == null ? "Katip süresi yok" : ""].filter(Boolean).join(", ")]);
+        const ham = [c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan];
+        if (k.calisan == null || !a || ks == null) {
+          if (ger[r]) skSatir.push([9, "Hesaplanamadı", ...ham, "", ks, "", "",
+            [k.calisan == null ? "çalışan sayısı yok" : "", !a ? "tehlike sınıfı yok ya da bu rol için kural yok" : "", ks == null ? "Katip süresi yok" : ""].filter(Boolean).join(", ")]);
           continue;
         }
-        const asgari = k.calisan * birim, fark = ks - asgari;
+        if (a.gerekmez) {
+          skSatir.push([3, "Kontrol et: mevzuat DSP istemiyor", ...ham, 0, ks, "", "",
+            "DSP yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir (tam zamanlı hekim gerekiyorsa gerekmez). Katip'teki DSP ataması gerekli mi, kontrol edin"]);
+          continue;
+        }
+        if (a.tam > 0) {
+          skSatir.push([3, "Tam zamanlı gerekli: elle kontrol", ...ham, `${a.tam} tam zamanlı + ${a.dk} dk`, ks, "", "",
+            `Bu çalışan sayısında ${a.tam} tam zamanlı ${ROL_AD[r].toLocaleLowerCase("tr")} gerekir${a.dk ? ", artan çalışan için " + a.dk + " dk" : ""}. Katip Excel'inde tek sözleşmenin süresi görünür; diğer görevlendirmeleri Katip'te kontrol edin`]);
+          continue;
+        }
+        const asgari = a.dk, fark = ks - asgari;
+        const denk = a.birim ? Math.round(ks / a.birim * 10) / 10 : "";
         const cokTaseron = c.tehlike === "cok" && k.tehlike && k.tehlike !== "cok";
         let durum, sira, not = "";
-        if (fark < 0) { durum = "Yetersiz: yukarı güncellenecek"; sira = 1; }
-        else if (fark > 0 && cokTaseron) { durum = "Fazla ama aşağı çekilmez"; sira = 4; not = "CRM'de çok tehlikeli proje; Katip'te " + TEHLIKE_AD[k.tehlike] + ". Süre proje sınıfına göre kalır."; }
+        if (fark < 0) {
+          durum = cokTaseron ? "Yetersiz: çok tehlikeli proje taşeronu, süre çok tehlikeli sınıfa göre yukarı güncellenmeli" : "Yetersiz: yukarı güncellenecek"; sira = 1;
+          not = (denk !== "" && denk < k.calisan
+            ? `Sözleşmedeki süre ${denk} çalışana göre, Katip'te bugün ${k.calisan} çalışan var: çalışan sayısı artmış, süre ${asgari} dk'ya yükseltilmeli. `
+            : "") + "Katip Otomasyonu çalışan sayısını gecikmeli alabilir; Otomasyon listede göstermese de süre yetersiz.";
+          if (cokTaseron) not = `Katip'te ${TEHLIKE_AD[k.tehlike]} görünüyor ama CRM'de çok tehlikeli projeye bağlı: gerekli ${asgari} dk (çok tehlikeli), Katip'te ${ks} dk. Aşağı çekme listesinden çıkarın, süreyi yukarı güncelleyin.`;
+        }
+        else if (fark > 0 && cokTaseron) { durum = "Fazla ama aşağı çekilmez"; sira = 4; not = "CRM'de çok tehlikeli proje; Katip'te " + TEHLIKE_AD[k.tehlike] + ". Süre proje sınıfına göre kalır. Katip Otomasyonu'nun aşağı çekme listesinde bu firmanın seçimini kaldırın."; }
         else if (fark > 0) { durum = "Fazla: asgariye çekilebilir"; sira = 2; not = "Yalnız otomatik güncelleme onayı olanlar seçilir (Katip'te kontrol edin)"; }
-        else { durum = "Uygun"; sira = 5; }
-        if (cokTaseron && fark <= 0) not = "Çok tehlikeli proje taşeronu: süre proje sınıfına göre hesaplandı";
-        skSatir.push([sira, durum, c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan, asgari, ks, fark, not]);
+        else { durum = "Uygun"; sira = 5; if (cokTaseron) not = "Çok tehlikeli proje taşeronu: süre proje sınıfına göre hesaplandı"; }
+        skSatir.push([sira, durum, ...ham, asgari, ks, denk, fark, not]);
       }
     }
     skSatir.sort((a, b) => a[0] - b[0]).forEach(s => sk.push(s.slice(1)));
@@ -708,7 +770,7 @@
     for (const { c, k } of E.eslesen) {
       // İlker (11 Aralık): çalışan sayısı 0'a düşen firmanın ataması otomatik düşer, sözleşmesi çekilmez; atama önerilmez.
       if (k.calisan === 0) { azS.push([4, "Çalışan sayısı 0: atama ve sözleşme yok", c.musteri, k.firma, c.projeNo, c.sicilHam, "", "", 0, "Haftalık Kontrol 4. bölüm"]); continue; }
-      const ger = gerekliRoller(c, k.calisan, K);
+      const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
       for (const r of ROLLER) {
         const var_ = rolVar(k, r);
         if (ger[r] && !var_ && !bayiMi(c)) {
@@ -766,13 +828,13 @@
       const n = k && k.calisan != null ? k.calisan : c.calisan;
       if (n === 0) continue; // çalışanı 0 olan firmanın ataması düşer; atama ve sözleşme yok (Haftalık Kontrol 4. bölüm)
       if (bayiMi(c)) {
-        const gerB = gerekliRoller(c, n, K);
+        const gerB = gerekliRoller(c, n, K, k && k.tehlike);
         const eksikB = ROLLER.filter(r => gerB[r] && !(k && rolVar(k, r)));
         if (eksikB.length) bayiDisi.push({ c, k, eksik: eksikB });
         continue;
       }
       if (!c.sicil || c.sicilSorun) { ekle(3, "Kontrol et", null, c, [], "", "CRM sicili okunamadı: " + (c.sicilSorun || "boş") + ". Sicili düzeltin (CRM Uyarıları)"); continue; }
-      const ger = gerekliRoller(c, n, K);
+      const ger = gerekliRoller(c, n, K, k && k.tehlike);
       if (!ger.kaynak && !ger.dsp) { ekle(3, "Kontrol et", k, c, [], "", "CRM'de Proje Türü boş: hangi rolün gerektiği bilinmiyor. Proje Türünü seçin"); continue; }
       if (!k) {
         const roller = ROLLER.filter(r => ger[r]);
@@ -782,23 +844,21 @@
         continue;
       }
       let eksik = ROLLER.filter(r => ger[r] && !rolVar(k, r));
-      // DSP yalnız CRM'deki DSP alanından geliyorsa ve ne kural (çok tehlikeli + eşik) ne Katip'in kırmızısı DSP istiyorsa atanacak sayılmaz, sorulur.
-      const sinifA = c.tehlike || k.tehlike;
-      const dspKural = /diger sag/.test(norm(c.projeTuru)) || (sinifA === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10)) || !!(k.kirmizi || {}).dsp;
-      if (eksik.includes("dsp") && !dspKural) {
-        eksik = eksik.filter(r => r !== "dsp");
-        ekle(3, "Kontrol et", k, c, ["dsp"], "", `CRM'de DSP ${c.kisi.dsp ? "olarak " + c.kisi.dsp + " yazıyor" : "alanı açık"} ama Katip'te DSP yok ve kural DSP gerektirmiyor (${TEHLIKE_AD[sinifA] || "sınıf yok"}, ${n == null ? "çalışan sayısı yok" : n + " çalışan"}). DSP gerçekten gerekli mi, CRM'i kontrol edin`);
+      // CRM'de DSP adı yazılı ama mevzuat DSP istemiyor ve Katip'te DSP yok: atanacak sayılmaz, sorulur.
+      const sinifA = (c.tehlike === "cok" ? "cok" : "") || k.tehlike || c.tehlike;
+      if (c.kisi.dsp && !ger.dsp && !rolVar(k, "dsp")) {
+        ekle(3, "Kontrol et", k, c, ["dsp"], "", `CRM'de DSP olarak ${c.kisi.dsp} yazıyor ama Katip'te DSP yok ve mevzuat DSP istemiyor (${TEHLIKE_AD[sinifA] || "sınıf yok"}, ${n == null ? "çalışan sayısı yok" : n + " çalışan"}; DSP yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir). CRM'deki DSP adını kontrol edin`);
       }
       if (eksik.length) {
         const bs = eksik.map(r => bosSure(k, r));
         const ne = new Set(bs).size === 1 ? bs[0] : eksik.map((r, i) => ROL_AD[r] + ": " + bs[i]).join(" · ");
-        const dspNot = eksik.includes("dsp") ? `DSP gerekçesi: ${c.dspAcik ? "CRM'de DSP alanı dolu" : "çok tehlikeli ve " + (K.dsp_calisan_esigi || 10) + " ve üzeri çalışan (Katip'in de notu)"}. ` : "";
+        const dspNot = eksik.includes("dsp") ? `DSP gerekçesi: ${/diger sag/.test(norm(c.projeTuru)) ? "proje türü Diğer Sağlık Personeli" : "çok tehlikeli sınıf ve " + n + " çalışan (mevzuat: 10 ve üzeri çalışanda DSP gerekir)"}. ` : "";
         const crmAd = eksik.filter(r => c.kisi[r]).map(r => `CRM'de ${ROL_AD[r]}: ${c.kisi[r]}`);
         ekle(1, "Atanacak", k, c, eksik, ne, `${ger.kaynak}: ${c.projeTuru || c.atamaTuru}. Katip'te ${eksik.map(r => ROL_AD[r]).join(" ve ")} yok. ` + dspNot +
           (crmAd.length ? crmAd.join(", ") + " yazıyor; Katip'te atanmamış ya da düşmüş, CRM'i de kontrol edin." : ""));
       }
       // Katip kırmızı gösteriyor ama CRM bu rolü istemiyor: yalnız DSP için sor (Katip DSP'yi yalnız gerekince kırmızı yapar).
-      if ((k.kirmizi || {}).dsp && !ger.dsp && !rolVar(k, "dsp")) ekle(3, "Kontrol et", k, c, ["dsp"], "", "Katip DSP'yi kırmızı gösteriyor (çok tehlikeli, 10 ve üzeri çalışan) ama CRM'de DSP istenmiyor. Proje Türünü ya da DSP alanını kontrol edin");
+      if ((k.kirmizi || {}).dsp && !ger.dsp && !rolVar(k, "dsp")) ekle(3, "Kontrol et", k, c, ["dsp"], "", "Katip DSP'yi kırmızı gösteriyor ama bu proje için DSP gerekmiyor (hekim hizmeti yok ya da mevzuat şartı yok). Proje Türünü kontrol edin");
     }
     for (const k of katipList) {
       if (crmGoruldu.has(k.sicil) || k.calisan === 0 || k.yalnizEkSayfa) continue;
@@ -824,8 +884,8 @@
     if (!bayiDisi.length) hk.push(["", crmList.some(c => c.bayi && c.bayi.alanVar) ? "Yok" : "CRM'de bayi / referans kanalı alanı okunamadı", "", "", "", "", ""]);
     const bayiEtiketler = [...new Set(crmList.map(c => c.bayi && c.bayi.etiket).filter(Boolean))];
 
-    // DSP uyarısı (İlker, 11 Aralık): çok tehlikeli sınıfta çalışan sayısı eşiğe (varsayılan 10) ulaşınca DSP ataması gerekir.
-    const esik = K.dsp_calisan_esigi || 10;
+    // DSP uyarısı: mevzuat (İSG Hizmetleri Yön. md.5) çok tehlikeli sınıfta 10 ve üzeri çalışanda DSP ister; tam zamanlı hekim gerekiyorsa istemez.
+    const esik = mevz(K).dsp.esik;
     const kMapT = new Map(katipList.map(k => [k.sicil, k]));
     const du = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Tehlike sınıfı", "Çalışan sayısı (şimdi)",
       "Önceki çalıştırmadaki sayı", "CRM'de DSP", "DSP onay durumu", "Not"]];
@@ -834,8 +894,10 @@
       const k = kMapT.get(c.sicil) || null;
       const n = k && k.calisan != null ? k.calisan : c.calisan;
       if (n == null || n < esik) continue;
-      const sinif = c.tehlike || (k && k.tehlike) || "";
-      if (sinif && sinif !== "cok") continue;
+      const sinif = (c.tehlike === "cok" ? "cok" : "") || (k && k.tehlike) || c.tehlike || "";
+      const gerD = gerekliRoller(c, n, K, k && k.tehlike);
+      if (sinif && !gerD.dsp) continue;
+      if (!sinif && !gerD.ih) continue;
       if (bayiMi(c)) continue;
       const od = onayDurumu(c, k, "dsp");
       const adYok = !c.kisi.dsp;
@@ -843,7 +905,7 @@
       const once = g && k ? gecmisOnceki(g, k.sicil, tarih) : null;
       const onceN = once && once.c != null ? once.c : null;
       const artis = onceN != null && onceN < esik ? `Çalışan sayısı önceki çalıştırmada ${onceN} idi, şimdi ${n}. ` : onceN != null ? "" : "Önceki çalıştırma verisi yok. ";
-      const dayanak = `Eşik ${esik} çalışan (İlker'in kuralı; resmi dayanak henüz doğrulanmadı).`;
+      const dayanak = `Dayanak: İSG Hizmetleri Yönetmeliği md.5 (çok tehlikeli, ${esik} ve üzeri çalışan); süre ${dspBirim(n, mevz(K))} dk/çalışan.`;
       let durum, sira;
       if (!sinif) { durum = "Kontrol et: tehlike sınıfı yok"; sira = 2; }
       // Onay Katip'ten geliyorsa Katip'te DSP atanmış, CRM'de adı yok: uyuşmazlık (kırmızı). Onay yalnız CRM'in onay alanından geliyorsa CRM kendi içinde tutarsız.
@@ -904,13 +966,13 @@
       if (c.sicilSorun) uy(c, "Proje SGK Sicil No", c.sicilHam, "", "Sicili 26 hane olarak düzeltin (" + c.sicilSorun + ")");
       else if (!k) uy(c, "Proje SGK Sicil No", c.sicilHam, "yok", "Bu sicil Katip Excel'inde yok: sicili ya da projenin aktifliğini kontrol edin (Eşleşmedi sayfası)");
       if (!norm(c.projeTuru) && !norm(c.atamaTuru)) uy(c, "Proje Türü", "", "", "Proje Türünü seçin (OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli)");
-      if (!c.tehlike) uy(c, "Tehlike Sınıfı", c.tehlikeHam, k ? TEHLIKE_AD[k.tehlike] : "", "Tehlike sınıfını girin");
+      if (!c.tehlike) uy(c, "Tehlike Sınıfı", c.tehlikeHam, k ? TEHLIKE_AD[k.tehlike] : "", (norm(c.tehlikeHam) ? `CRM'de "${c.tehlikeHam}" yazıyor, bu bir tehlike sınıfı değil. ` : "") + "CRM'de tehlike sınıfını seçin" + (k && k.tehlike ? ` (Katip'te ${TEHLIKE_AD[k.tehlike]}; rapor şimdilik Katip'tekini kullandı)` : ""));
       else if (k && k.tehlike && k.tehlike !== c.tehlike && c.tehlike !== "cok") uy(c, "Tehlike Sınıfı", TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], "Sınıfı kontrol edin; Katip'teki sınıf farklı");
       if (c.calisan == null) uy(c, "Çalışan Sayısı", "", k ? k.calisan : "", "Çalışan sayısını girin");
       else if (k && k.calisan != null && k.calisan !== c.calisan) uy(c, "Çalışan Sayısı", c.calisan, k.calisan, "Katip'teki sayıyla güncelleyin");
       const n = k && k.calisan != null ? k.calisan : c.calisan;
       if (n === 0) continue; // çalışanı 0 olan firmada atama alanları beklenmez
-      const ger = gerekliRoller(c, n, K);
+      const ger = gerekliRoller(c, n, K, k && k.tehlike);
       for (const r of ROLLER) {
         const od = onayDurumu(c, k, r);
         if (ger[r] && r !== "dsp" && !c.kisi[r]) uy(c, r === "igu" ? "Atanan Uzman" : "Atanan Doktor", c.ham[r], rolKisi(k, r), "Atanan kişiyi yazın (" + (ger.kaynak || "kural") + " bu rolü gerektiriyor)");
@@ -953,7 +1015,8 @@
       ["Çalışan sayısı sıfır", n4],
       ["CRM uyarısı (düzeltilecek alan)", cuS.length],
       ["DSP uyarısı (çok tehlikeli, " + esik + "+ çalışan, DSP onaylı değil)", du.filter((x, i) => i && /^DSP ataması gerekiyor/.test(x[0])).length + " gerekiyor, " + du.filter((x, i) => i && x[0] !== "Yok" && !/^DSP ataması gerekiyor/.test(x[0])).length + " kontrol / onay bekliyor"],
-      ["Süre kuralları", `${K.kaynak || ""} (sürüm ${K.surum || "?"})`],
+      ["Mevzuat tablosu", `${mevz(K).kaynak}. Okunma tarihi: ${mevz(K).okunma}.`],
+      ["Mevzuat kuralları", MEVZUAT_OZET],
       ["", ""],
       ["Renkler", "Sarı: CRM ile Katip farklı. Kırmızı: gerekli rolde Katip ataması yok / süre yetersiz."],
       ["CRM görev saati birimi", birim === "saat" ? "Saat (Katip dakikasıyla karşılaştırırken 60 ile çarpıldı)" : birim === "dk" ? "Dakika" : "Seçilmedi: CRM süresi olduğu gibi yazıldı, Katip ile farkı işaretlenmedi"],
@@ -985,10 +1048,10 @@
       lejant: [["kirmizi", "Atanacak: gerekli rol Katip'te yok (rol kolonu da kırmızı)"], ["sari", "Kontrol et: karar için CRM'e bakın; Hizmet kapsam alanında sarı: alan CRM'de boş"]] },
     "Uyuşmazlıklar": { renk: "FFED7D31", aciklama: "Katip ile CRM'de atanan kişi ya da görev süresi farklı olan projeler.",
       lejant: [["kirmizi", "Farklı kişi, bir tarafta kişi yok ya da süre farkı büyük (30 dk ve üstü ya da %20 ve üstü)"], ["sari", "Süre farkı küçük"]] },
-    "CRM Uyarıları": { renk: "FFBF8F00", aciklama: "CRM'de eksik ya da Katip'ten farklı girilmiş alanlar; her satırda ne düzeltileceği yazar. Araç CRM'e yazmaz." },
+    "CRM Uyarıları": { renk: "FFBF8F00", aciklama: "CRM'de düzeltilecek alanların listesi. Her satır bir projede bir alandır: CRM'de ne yazıyor, Katip'te ne yazıyor ve CRM'de ne yapılmalı. Örnek: çalışan sayısı Katip'tekinden farklıysa CRM'deki sayıyı güncelleyin. Araç CRM'e yazmaz, düzeltmeyi siz yaparsınız." },
     "Sözleşme Durumu": { renk: "FF2F5597", aciklama: "Onaylı atamalar şantiye sırasıyla: sözleşme çekilebilir mi, onay mı bekliyor.",
       lejant: [["kirmizi", "Not kolonunda: uyuşmazlık, Katip'te onaylı ama CRM'de kişi adı yok"], ["sari", "Sonuçta: kontrol et. CRM müşteri adında: ad başka şantiyenin"]] },
-    "Süre Kontrolü": { renk: "FF2F5597", aciklama: "Katip'teki görev süresi asgari süreyle karşılaştırılır (çalışan sayısı × dakika).",
+    "Süre Kontrolü": { renk: "FF2F5597", aciklama: "Katip'teki görev süresi mevzuattaki asgari süreyle karşılaştırılır (çalışan sayısı × dakika; tablo Özet sayfasında). \"Süreye denk gelen çalışan\": sözleşmedeki süre kaç çalışana göre yapılmış. Bu sayı Katip'teki çalışandan azsa çalışan sayısı artmış, süre yükseltilmeli.",
       lejant: [["kirmizi", "Yetersiz: Katip'te süre asgarinin altında, yukarı güncellenecek"], ["sari", "Fazla ama aşağı çekilmez (çok tehlikeli proje taşeronu)"]] },
     "Haftalık Kontrol": { renk: "FF548235", aciklama: "Haftalık bakılacak listeler bölüm bölüm: düşen atamalar, sonlanan sözleşmeler, DSP, bayi projeleri.",
       lejant: [["gri", "Gri satır: bölüm başlığı"], ["kirmizi", "DSP ataması gerekiyor ya da Katip ile CRM uyuşmuyor"]] },
@@ -1103,7 +1166,7 @@
   }
   function grupRaporu(crmList, katipSonuc, opts) {
     const o = opts || {}, K = o.kurallar || VARSAYILAN_KURALLAR, tarih = o.tarih || gun(new Date());
-    const esik = K.dsp_calisan_esigi || 10;
+    const esik = mevz(K).dsp.esik;
     const adlar = (o.adlar || []).map(norm).filter(Boolean);
     if (!adlar.length) throw new Error("Firma adı verilmedi");
     const adRe = new RegExp("(^|\\s)(" + adlar.map(a => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")");
@@ -1141,7 +1204,7 @@
         if (n === 0 && aktif) { not.push("Çalışan 0 ama onaylı atama var: kontrol edin"); renk.push(5); }
         const sinif = (c && c.tehlike) || (k && k.tehlike) || "";
         const dspOd = od("dsp");
-        if (sinif === "cok" && n != null && n >= esik && dspOd.ds !== "aktif") { not.push(`Çok tehlikeli, çalışan ${n}: DSP ataması gerekiyor (eşik ${esik}, İlker'in kuralı)`); renk.push(6, "k"); }
+        if (dspGerekliMi(sinif, n, mevz(K)) && (!c || gerekliRoller(c, n, K, k && k.tehlike).dsp) && dspOd.ds !== "aktif") { not.push(`Çok tehlikeli, çalışan ${n}: DSP ataması gerekiyor (mevzuat: ${esik} ve üzeri çalışan)`); renk.push(6, "k"); }
         if (c && k) for (const r of ROLLER) { const kat = k.roller[r].filter(x => x.ds); const cv = c.katipOnay && c.katipOnay[r]; if (kat.length && cv && durumSinifi(cv) !== od(r).ds) not.push(`CRM'de ${ROL_AD[r]} onay durumu: ${cv}`); }
         const sat = [c ? c.musteri : (k.firma || ""), c ? c.proje : "", c ? c.ham.dsp : rolKisi(k, "dsp"), c ? c.ham.ih : rolKisi(k, "ih"), c ? c.ham.igu : rolKisi(k, "igu"),
           n == null ? "" : n, od("dsp").metin, od("ih").metin, od("igu").metin, (c ? c.sicilHam : k.sicilHam) || (c || k).sicil,
@@ -1242,7 +1305,7 @@
     return { sayfalar, vurgu, kisiSayisi: kisiler.length, rolsuz: kisiler.filter(p => !p.rol).length };
   }
 
-  const CEKIRDEK = { SURUM, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
+  const CEKIRDEK = { SURUM, MEVZUAT, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
     durumSinifi, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
@@ -1522,6 +1585,8 @@
 
   // ---------- kurallar (M9) ----------
   async function kurallariAl() {
+    // Deneme: kurallar koddaki MEVZUAT tablosundan gelir (kurallar.json canlı sürümün dosyası, değiştirilmez).
+    if (VARSAYILAN_KURALLAR.mevzuat) return { k: VARSAYILAN_KURALLAR, uyari: "" };
     try {
       if (!KOK) throw 0;
       const r = await fetch(KOK + "kurallar.json", { cache: "no-store" }); if (!r.ok) throw 0;

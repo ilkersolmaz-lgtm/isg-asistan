@@ -6,6 +6,7 @@ const assert = require("assert");
 const fs = require("fs"), path = require("path");
 const DENEME = path.join(__dirname, "../katip-crm-eslestirici-deneme.js");
 const C = require(process.env.KATIP_ANA ? "../katip-crm-eslestirici.js" : fs.existsSync(DENEME) ? DENEME : "../katip-crm-eslestirici.js");
+const DEN = !process.env.KATIP_ANA && fs.existsSync(DENEME); // deneme: koddaki mevzuat tablosu
 
 let gecen = 0;
 const t = (ad, f) => { try { f(); gecen++; console.log("✓ " + ad); } catch (e) { console.error("✗ " + ad + "\n  " + e.message); process.exitCode = 1; } };
@@ -159,7 +160,16 @@ t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İ�
   assert.deepStrictEqual(ozet(g("İşyeri Hekimi")), [false, true, false], "yalnız hekim projesinde uzman eksik sayılmaz");
   assert.deepStrictEqual(ozet(g("Diğer Sağlık Personeli")), [false, false, true]);
   const alanli = C.crmKaydi(crmProje(201, S(21), { "Proje Türü": "OSGB", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "5", "Atanan Diğer Sağ. Per.": "" }));
-  assert.strictEqual(C.gerekliRoller(alanli, 5).dsp, true, "CRM'de DSP alanı açılmışsa DSP beklenir");
+  if (!DEN) assert.strictEqual(C.gerekliRoller(alanli, 5).dsp, true, "CRM'de DSP alanı açılmışsa DSP beklenir");
+  else {
+    assert.strictEqual(C.gerekliRoller(alanli, 5).dsp, false, "boş DSP alanı ve tehlikeli sınıf: DSP gerekmez");
+    const cok = n => C.gerekliRoller(C.crmKaydi(crmProje(202, S(22), { "Proje Türü": "OSGB", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "Çalışan Sayısı": String(n), "Atanan Diğer Sağ. Per.": "Dsp Biri" })), n).dsp;
+    assert.deepStrictEqual([cok(9), cok(10), cok(749), cok(750)], [false, true, true, false], "DSP: çok tehlikeli 10 ve üzeri; tam zamanlı hekim (750) gerekince gerekmez");
+    const isg = C.crmKaydi(crmProje(203, S(23), { "Proje Türü": "İş Güvenliği Uzmanı", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "Çalışan Sayısı": "30" }));
+    assert.strictEqual(C.gerekliRoller(isg, 30).dsp, false, "yalnız uzman projesinde DSP bizden değil");
+    const bos = C.crmKaydi(crmProje(204, S(24), { "Proje Türü": "OSGB", "Proje Tehlike Sınıfı": "1", "Çalışan Sayısı": "12" }));
+    assert.strictEqual(C.gerekliRoller(bos, 12, null, "cok").dsp, true, "CRM sınıfı okunamazsa Katip sınıfı");
+  }
 });
 
 const rapor = C.raporHazirla(crm, katip, { tarih: "2026-12-11" });
@@ -217,7 +227,11 @@ t("Süre kontrolü: hesaplar", () => {
   const u1 = s.find(r => r[4] === S(1) && r[5] === "Uzman"); // 53 × 40 = 2120 → uygun
   assert.strictEqual(u1[9], 2120); assert.strictEqual(u1[0], "Uygun");
   const u2 = s.find(r => r[4] === S(2) && r[5] === "Uzman"); // 20 × 20 = 400, Katip 300 → yetersiz
-  assert.strictEqual(u2[0], "Yetersiz: yukarı güncellenecek"); assert.strictEqual(u2[11], -100);
+  assert.strictEqual(u2[0], "Yetersiz: yukarı güncellenecek"); assert.strictEqual(u2[DEN ? 12 : 11], -100);
+  if (DEN) {
+    assert.strictEqual(u2[11], 15, "300 dk ÷ 20 dk = 15 çalışana denk");
+    assert.match(u2[13], /15 çalışana göre, Katip'te bugün 20 çalışan var/); assert.match(u2[13], /Katip Otomasyonu çalışan sayısını gecikmeli alabilir/);
+  }
 });
 t("Atama süzgeci: Atanacak ve listeden çıkar satırları", () => {
   const a = sayfa("Atama Süzgeci");
@@ -327,7 +341,7 @@ t("DSP uyarısı: çok tehlikeli, çalışan 8'den 11'e çıktı, DSP yok → uy
   const d = s2("DSP Uyarısı");
   const x = d.find(r => r[5] === A(50, "000"));
   assert.strictEqual(x[0], "DSP ataması gerekiyor"); assert.strictEqual(x[7], 11); assert.strictEqual(x[8], 8);
-  assert.match(x[11], /önceki çalıştırmada 8 idi, şimdi 11/); assert.match(x[11], /İlker'in kuralı/);
+  assert.match(x[11], /önceki çalıştırmada 8 idi, şimdi 11/); assert.match(x[11], DEN ? /İSG Hizmetleri Yönetmeliği md\.5/ : /İlker'in kuralı/);
   assert.ok(r2.vurgu["DSP Uyarısı"].some(([r, c, k]) => r === d.indexOf(x) && k === "kirmizi"));
   assert.ok(d.some(r => r[5] === A(51, "007") && r[0] === "Kontrol et: tehlike sınıfı yok"));
   assert.ok(!d.some(r => r[5] === A(51, "000")), "6 çalışan eşiğin altında");
@@ -427,10 +441,10 @@ t("Atanacaklar: yalnız hekim alan yerde kırmızı uzman sayılmaz; OSGB'de say
   assert.ok(r3.vurgu.Atanacaklar.some(([r, c, k]) => r === at3.indexOf(x) && c === 6 && k === "kirmizi"), "uzman hücresi kırmızı");
 });
 t("Atanacaklar: çok tehlikeli 12 çalışanda DSP atanacak; onay bekleyen uzman/hekim atanacak sayılmaz", () => {
-  const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 7], "DSP"); assert.match(x[0][L3 - 1], /Katip'in de notu/);
+  const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 7], "DSP"); assert.match(x[0][L3 - 1], DEN ? /mevzuat: 10 ve üzeri/ : /Katip'in de notu/);
 });
 t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a düşen firma listelenmez; sicili Katip'te olmayan atanacak", () => {
-  const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], /kural DSP gerektirmiyor/);
+  const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], DEN ? /mevzuat DSP istemiyor/ : /kural DSP gerektirmiyor/);
   assert.strictEqual(atS(66).length, 0);
   const y = atS(67)[0]; assert.strictEqual(y[0], "Atanacak"); assert.strictEqual(y[L3 - 7], "Uzman + Hekim"); assert.match(y[L3 - 1], /Atama Durumu listesinde yok/);
   const kx = atS(64)[0]; assert.strictEqual(kx[0], "Kontrol et"); assert.match(kx[L3 - 1], /CRM'de bu sicille aktif proje yok/);
@@ -514,6 +528,19 @@ if (!process.env.KATIP_ANA) {
     const ta = sd.sayfalar.find(s => s.ad === "Tüm Atamalar").satirlar;
     assert.strictEqual(ta[0][0], "Rol"); assert.ok(ta.some(r => r[0] === "DSP"));
     assert.ok(JSON.stringify(sd.sayfalar[0].satirlar).includes("Bayi referans kanalı"));
+  });
+}
+
+if (DEN) {
+  t("Mevzuat tablosu: asgari süre, tam zamanlı kişi, DSP kademeleri", () => {
+    assert.deepStrictEqual(C.asgariGorev("igu", "az", 19), { tam: 0, dk: 190, birim: 10 });
+    assert.deepStrictEqual(C.asgariGorev("ih", "az", 19), { tam: 0, dk: 95, birim: 5 });
+    assert.deepStrictEqual(C.asgariGorev("igu", "cok", 260), { tam: 1, dk: 400, birim: 40 });
+    assert.strictEqual(C.asgariGorev("dsp", "cok", 60).dk, 900);
+    assert.strictEqual(C.asgariGorev("dsp", "cok", 300).dk, 6000);
+    assert.strictEqual(C.asgariGorev("dsp", "az", 30).gerekmez, true);
+    const oz = rapor.sayfalar[0].satirlar.map(r => r.join(" ")).join("\n");
+    assert.match(oz, /mevzuat\.gov\.tr/); assert.match(oz, /Okunma tarihi: 11\.12\.2026/); assert.doesNotMatch(oz, /henüz doğrulanmadı|İlker'in kuralı/);
   });
 }
 
