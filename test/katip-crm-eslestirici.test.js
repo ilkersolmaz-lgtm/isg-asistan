@@ -20,6 +20,7 @@ t("sicilOku: sayı olarak saklanmış ve eksik haneli sicil işaretlenir", () =>
   assert.match(C.sicilOku(2.1234e25).sorun, /sayı/);
   assert.match(C.sicilOku(S(1).slice(0, 24)).sorun, /24 haneli/);
   assert.match(C.sicilOku("").sorun, /boş/);
+  assert.strictEqual(C.sicilOku("12345678").sorun, ""); assert.ok(C.sicilOku("12345678").detsis, "8 hane DETSİS no");
 });
 
 const katipBaslik = ["SGK Sicil No", "İşyeri Unvanı", "Çalışan Sayısı", "Tehlike Sınıfı", "İGU Adı Soyadı", "İGU Süre (dk)", "İGU Sözleşme Durumu",
@@ -316,6 +317,99 @@ t("Fuzul raporu: şantiye başına sayfa, Katip çalışan sayısı, CRM'de olma
   assert.match(b.find(r => r[9] === A(51, "009"))[11], /CRM'de bu sicilde aktif proje yok/);
   assert.ok(!f.sayfalar.some(s => s.satirlar.some(r => r[9] === A(52, "000"))), "başka firma girmez");
   assert.match(f.sayfalar[1].baslik, /sicil kökü/);
+});
+
+// ---------- v0.11: Katip "Atama Durumu" düzeni (durum hücre renginde), ek sayfalar, Atanacaklar ----------
+// Uydurma Katip dosyası: başlıklar Katip'in düzeninde; T.C. kolonları uydurma 11 haneli sayılarla doludur ve çıktıya geçmemelidir.
+const AB = ["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri ID", "Hizmet Alan İşyeri Çalışan Sayısı", "Hizmet Alan İşyeri Tehlike Sınıfı",
+  "İGU", "İGU Çalışma Süresi", "İGU Sözleşme Başlangıç Tarihi", "İGU TCKN", "İH", "İH Çalışma Süresi", "İH Sözleşme Başlangıç Tarihi", "İH TCKN",
+  "DSP", "DSP Çalışma Süresi", "DSP Sözleşme Başlangıç Tarihi", "DSP TCKN", "Hizmet Alan İşyeri NACE Kodu", null, "Renk Göstergeleri", null];
+const KR = "FF0000", YS = "00FF00", SR = "FFFF00", BY = "FFFFFF", ZM = "E3E3E3";
+const ab = [AB], abRenk = [AB.map(() => "4472C4")];
+const sat = (n, ad, calisan, sinif, igu, ih, dsp, renk) => { ab.push([ad, S(n), "ID" + n, calisan, sinif, igu, igu ? 100 : "", igu ? "01.01.2026" : "", igu ? "10000000001" : "",
+  ih, ih ? 50 : "", ih ? "01.01.2026" : "", ih ? "10000000002" : "", dsp, dsp ? 30 : "", "", dsp ? "10000000003" : "", "01.02.03", null, null, null]); abRenk.push(renk); };
+const rr = (igu, ih, dsp) => { const r = AB.map(() => ZM); r[5] = igu; r[9] = ih; r[13] = dsp; return r; };
+sat(61, "UYDURMA HEKIM APT", 3, "Az Tehlikeli", "", "Hekim Bir", "", rr(KR, YS, ZM));          // yalnız hekim alan yer: uzman kırmızı
+sat(62, "UYDURMA OSGB A.Ş.", 20, "Az Tehlikeli", "", "Hekim İki", "", rr(KR, YS, ZM));        // OSGB: uzman eksik
+sat(63, "UYDURMA ÇOK TEHLİKELİ", 12, "Çok Tehlikeli", "Uzman Üç", "Hekim Üç", "", rr(SR, BY, KR)); // DSP kırmızı, uzman sarı, hekim beyaz
+sat(64, "UYDURMA KATIP YALNIZ", 4, "Tehlikeli", "", "Hekim Dört", "", rr(KR, YS, ZM));        // CRM'de yok
+sat(65, "UYDURMA DSP CRM", 3, "Az Tehlikeli", "Uzman Beş", "Hekim Beş", "", rr(YS, YS, ZM));  // CRM'de DSP yazıyor, kural istemiyor
+// Renk göstergesi satırları (Katip dosyasında sağdaki kolonlarda)
+ab[1][19] = "■"; ab[1][20] = "Kırmızı: Hizmet Alan İşyerinin İSG Profesyoneli Sözleşmesi Yok."; abRenk[1][19] = KR;
+ab[2][19] = "■"; ab[2][20] = "Beyaz: Hizmet Alan İşyerinin İSG Profesyoneli Sözleşmesi Yapıldı, İSG Profesyoneli Tarafından Sözleşme Onayı Bekleniyor."; abRenk[2][19] = BY;
+ab[3][19] = "■"; ab[3][20] = "Sarı: İSG Profesyoneli Tarafından Sözleşme Onaylandı, Hizmet Alan İşyerinin Sözleşme Onayı Bekleniyor."; abRenk[3][19] = SR;
+ab[4][19] = "■"; ab[4][20] = "Yeşil: İSG Profesyoneli ve Hizmet Alan İşyeri Tarafından Sözleşme Onaylandı."; abRenk[4][19] = YS;
+const tamam = [["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Çalışan Sayısı", "İGU", "İGU Çalışma Süresi", "İGU Sözleşme Bitiş Tarihi",
+  "İH", "İH Çalışma Süresi", "İH Sözleşme Bitiş Tarihi", "DSP", "DSP Çalışma Süresi", "DSP Sözleşme Bitiş Tarihi"],
+  ["UYDURMA OSGB A.Ş.", S(62), 20, "Eski Uzman", 100, "05.12.2026", "", "", "", "", "", ""]];
+const sifir = [["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Tehlike Sınıfı", "Sözleşme Bitiş Tarihi", "Sözleşme Sonlandırılma Nedeni"],
+  ["UYDURMA BİTEN İŞ", S(66), "Tehlikeli", "01.12.2026", "Hizmet alan işyeri çalışan sayısının 0'a düşmüş olması"]];
+const ae = C.kolonEsle(AB, C.KATIP_ALANLAR);
+const soz = C.renkGostergesi(ab, abRenk);
+const ks3 = C.katipKayitlari(ab.slice(1), ae, { basliklar: AB, renk: abRenk.slice(1), sozluk: soz });
+const ek3 = C.katipEkSayfalar([{ ad: "Atama Durumu", aoa: ab }, { ad: "Tamamlanmayan Sözleşmeler", aoa: tamam }, { ad: "Çalışan Sayısı Sıfıra Düşenler", aoa: sifir }], ks3);
+const k3 = n => ks3.kayitlar.find(k => k.sicil === S(n));
+
+t("Katip Atama Durumu: SGK/DETSİS kolonu sicil olarak, TCKN kolonları hiç eşlenmez", () => {
+  assert.strictEqual(ae.sicil, 1); assert.strictEqual(ae.igu_kisi, 5); assert.strictEqual(ae.ih_kisi, 9); assert.strictEqual(ae.dsp_kisi, 13);
+  assert.ok(!Object.values(ae).some(i => i >= 0 && /TCKN/.test(AB[i])), "TCKN eşlenmemeli");
+});
+t("Renk göstergesi okunur; isim hücresinin rengi onay durumu olur, kırmızı boş hücre sözleşme yok", () => {
+  assert.strictEqual(soz[KR].tip, "yok"); assert.strictEqual(soz[YS].tip, "aktif"); assert.match(soz[SR].metin, /İşyeri onayı/); assert.match(soz[BY].metin, /profesyoneli onayı/);
+  assert.ok(k3(61).kirmizi.igu && !C.durumSinifi("") && k3(61).roller.igu.length === 0);
+  assert.strictEqual(k3(61).roller.ih[0].ds, "aktif");
+  assert.strictEqual(k3(63).roller.igu[0].ds, "bekliyor"); assert.strictEqual(k3(63).roller.ih[0].ds, "bekliyor"); assert.ok(k3(63).kirmizi.dsp);
+  assert.ok(!k3(65).kirmizi.dsp, "zemin rengi (gri) durum değildir");
+});
+t("Katip düzeni kopyası T.C. kolonsuz; ek sayfalar okunur", () => {
+  assert.ok(!ks3.hamBaslik.some(h => /TCKN|Renk/.test(h))); assert.strictEqual(ks3.hamBaslik.length, 15);
+  assert.ok(!ks3.kayitlar.some(k => k.ham && k.ham.some(v => /^1000000000\d$/.test(String(v)))), "uydurma T.C. değerleri çıktıya geçmemeli");
+  assert.deepStrictEqual(ek3, { tamamlanmayan: 1, sifir: 1 });
+  assert.strictEqual(k3(62).sonlanan[0].rol, "igu");
+  assert.strictEqual(k3(66).calisan, 0); assert.strictEqual(k3(66).sifir.bitis, "01.12.2026");
+});
+const crm3 = [
+  proje(91, S(61), "Hekim Apt Müşteri", { "Proje Türü": "İşyeri Hekimi", "Çalışan Sayısı": "3", "Tehlike Sınıfı": "Az Tehlikeli" }),
+  proje(92, S(62), "OSGB Müşteri", { "Çalışan Sayısı": "20", "Tehlike Sınıfı": "Az Tehlikeli", "Atanan Uzman": "Eski Uzman" }),
+  proje(93, S(63), "Çok Tehlikeli Müşteri", { "Çalışan Sayısı": "12", "Tehlike Sınıfı": "Çok Tehlikeli - 40" }),
+  proje(95, S(65), "DSP CRM Müşteri", { "Çalışan Sayısı": "3", "Tehlike Sınıfı": "Az Tehlikeli", "Atanan Diğer Sağ. Per.": "Dsp Kişi" }),
+  proje(96, S(66), "Biten İş Müşteri", { "Çalışan Sayısı": "5", "Tehlike Sınıfı": "Tehlikeli" }),
+  proje(97, S(67), "Katip'te Yok Müşteri", { "Çalışan Sayısı": "4", "Tehlike Sınıfı": "Az Tehlikeli" })];
+const r3 = C.raporHazirla(crm3, ks3, { tarih: "2026-12-11" });
+const at3 = r3.sayfalar.find(s => s.ad === "Atanacaklar").satirlar, L3 = at3[0].length;
+const atS = n => at3.filter(r => r[2] === S(n));
+t("Atanacaklar: Katip düzeninde, ikinci sayfa, T.C. yok", () => {
+  assert.strictEqual(r3.sayfalar[1].ad, "Atanacaklar");
+  assert.deepStrictEqual(at3[0].slice(0, 3), ["Sonuç", "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No"]);
+  assert.deepStrictEqual(at3[0].slice(-6), ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Açıklama"]);
+  assert.ok(!JSON.stringify(r3.sayfalar).match(/1000000000\d/), "T.C. hiçbir sayfada yok");
+});
+t("Atanacaklar: yalnız hekim alan yerde kırmızı uzman sayılmaz; OSGB'de sayılır ve son sözleşme tarihi yazar", () => {
+  assert.strictEqual(atS(61).length, 0);
+  const x = atS(62)[0]; assert.strictEqual(x[0], "Atanacak"); assert.strictEqual(x[L3 - 6], "Uzman");
+  assert.match(x[L3 - 5], /05\.12\.2026.*süresi içinde onaylanmadı/); assert.match(x[L3 - 1], /CRM'de Uzman: Eski Uzman/);
+  assert.ok(r3.vurgu.Atanacaklar.some(([r, c, k]) => r === at3.indexOf(x) && c === 6 && k === "kirmizi"), "uzman hücresi kırmızı");
+});
+t("Atanacaklar: çok tehlikeli 12 çalışanda DSP atanacak; onay bekleyen uzman/hekim atanacak sayılmaz", () => {
+  const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 6], "DSP"); assert.match(x[0][L3 - 1], /Katip'in de notu/);
+});
+t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a düşen firma listelenmez; sicili Katip'te olmayan atanacak", () => {
+  const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], /kural DSP gerektirmiyor/);
+  assert.strictEqual(atS(66).length, 0);
+  const y = atS(67)[0]; assert.strictEqual(y[0], "Atanacak"); assert.strictEqual(y[L3 - 6], "Uzman + Hekim"); assert.match(y[L3 - 1], /Atama Durumu listesinde yok/);
+  const kx = atS(64)[0]; assert.strictEqual(kx[0], "Kontrol et"); assert.match(kx[L3 - 1], /CRM'de bu sicille aktif proje yok/);
+  assert.deepStrictEqual(r3.sayilar.atanacak, { firma: 3, igu: 2, ih: 1, dsp: 1, kontrol: 2 });
+});
+t("CRM Uyarıları: boş Proje Türü, çalışan farkı ve Katip'te olmayan sicil yazılır", () => {
+  const c = [proje(98, S(62), "Uyarı Müşteri", { "Proje Türü": "", "Çalışan Sayısı": "18", "Tehlike Sınıfı": "Az Tehlikeli" }), proje(99, S(68), "Yok Müşteri", { "Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "2" })];
+  const cu = C.raporHazirla(c, ks3, { tarih: "2026-12-11" }).sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar;
+  assert.ok(cu.some(r => r[1] === "P98" && r[4] === "Proje Türü"));
+  assert.ok(cu.some(r => r[1] === "P98" && r[4] === "Çalışan Sayısı" && r[5] === 18 && r[6] === 20));
+  assert.ok(cu.some(r => r[1] === "P99" && /Katip Excel'inde yok/.test(r[7])));
+});
+t("sayfaAdlariOku: önceki Fuzul Excel'inden şantiye (sicil kökü) sayfa adları öğrenilir", () => {
+  const m = C.sayfaAdlariOku([{ ad: "AVRASYA UYDURMA", aoa: [["Müşteri Adı", "Proje SGK Sicil No-1"], ["X", A(70, "000")], ["Y", A(70, "004")]] }, { ad: "Özet", aoa: [["a"]] }]);
+  assert.deepStrictEqual(m, { [kok(70)]: "AVRASYA UYDURMA" });
 });
 
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
