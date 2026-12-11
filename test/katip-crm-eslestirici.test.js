@@ -240,4 +240,67 @@ t("Personel raporu: sınıf grupları, hekim tam zamanlı ayrımı, formül kont
   assert.deepStrictEqual(st.find(x => x[0] === "A sınıfı uzman").slice(1, 5), [1, 3000, 4000, 2000]);
 });
 
+// ---- 11 Aralık: onay durumu, DSP uyarısı, sözleşme durumu, Fuzul (şantiye) raporu. Uydurma veri. ----
+const kok = n => S(n).slice(0, 23), A = (n, araci) => kok(n) + araci;
+const proje = (pid, sicil, musteri, alan) => C.crmKaydi({ pid, projeNo: "P" + pid, proje: "Proje " + pid, musteri, alanlar: Object.assign({ "Proje SGK Sicil No-1": sicil, "Proje Türü": "OSGB" }, alan) });
+const onay = (u, h, d) => ({ "İsg Katip Uzman Onay Durumu": u, "İsg Katip Hekim Onay Durumu": h, "İsg Katip Dsp Onay Durumu": d });
+const crm2 = [
+  proje(201, A(50, "000"), "ZETA YAPI SANTIYE A", Object.assign({ "Çalışan Sayısı": "11", "Tehlike Sınıfı": "Çok Tehlikeli - 40", "Atanan Uzman": "Uzman A", "Atanan Doktor": "Hekim A", "Atanan Diğer Sağ. Per.": "Gerekli Değil" }, onay("Onaylı", "Onaylı", "Gerekli Değil"))),
+  proje(202, A(50, "002"), "ZETA YAPI SANTIYE A", Object.assign({ "Çalışan Sayısı": "0", "Tehlike Sınıfı": "Tehlikeli - 20", "Atanan Uzman": "Uzman A", "Atanan Doktor": "Hekim A" }, onay("Onaylı", "Onaylı", "Gerekli Değil"))),
+  proje(203, A(51, "000"), "ZETA GAYRIMENKUL SANTIYE B", Object.assign({ "Çalışan Sayısı": "5", "Tehlike Sınıfı": "Çok Tehlikeli - 40", "Atanan Uzman": "Uzman B", "Atanan Doktor": "Hekim B" }, onay("Onaylı", "Onaylı", "Gerekli Değil"))),
+  // Müşteri adı A şantiyesinin ama sicil B kökünde
+  proje(204, A(51, "006"), "ZETA YAPI SANTIYE A", Object.assign({ "Çalışan Sayısı": "7", "Tehlike Sınıfı": "Çok Tehlikeli - 40", "Atanan Uzman": "Uzman B", "Atanan Doktor": "Hekim B" }, onay("Onaylı", "Onaylı", "Gerekli Değil"))),
+  proje(205, A(51, "007"), "ZETA GAYRIMENKUL SANTIYE B", Object.assign({ "Çalışan Sayısı": "22", "Tehlike Sınıfı": "", "Atanan Uzman": "Uzman B", "Atanan Doktor": "Hekim B", "Atanan Diğer Sağ. Per.": "Gerekli Değil" }, onay("Onaylı", "Onaylı", "Firma Onayında"))),
+  proje(206, A(52, "000"), "BASKA FIRMA", Object.assign({ "Çalışan Sayısı": "3", "Tehlike Sınıfı": "Az Tehlikeli - 10" }, onay("Onaylı", "Onaylı", "Gerekli Değil")))
+];
+const kat2 = { kayitlar: [
+  { sicil: A(50, "000"), sicilHam: A(50, "000"), firma: "ZETA KATIP", calisan: 11, tehlike: "cok", roller: { igu: [{ kisi: "Uzman A", ds: "" }], ih: [{ kisi: "Hekim A", ds: "" }], dsp: [] }, sonlanan: [] },
+  { sicil: A(51, "000"), sicilHam: A(51, "000"), firma: "ZETA B KATIP", calisan: 6, tehlike: "cok", roller: { igu: [], ih: [], dsp: [] }, sonlanan: [] },
+  { sicil: A(51, "009"), sicilHam: A(51, "009"), firma: "TASERON CRM DISI", calisan: 4, tehlike: "cok", roller: { igu: [], ih: [], dsp: [] }, sonlanan: [] }
+], sorunlu: [] };
+t("durumSinifi: Gerekli Değil ve Firma Onayında", () => {
+  assert.strictEqual(C.durumSinifi("Gerekli Değil"), "gereksiz");
+  assert.strictEqual(C.durumSinifi("Firma Onayında"), "bekliyor");
+  assert.strictEqual(C.durumSinifi("Onaylı"), "aktif");
+});
+t("crmKaydi: DSP alanında Gerekli Değil yazıyorsa DSP beklenmez, Katip onay alanları okunur", () => {
+  assert.strictEqual(crm2[0].dspAcik, false); assert.strictEqual(crm2[0].katipOnay.igu, "Onaylı");
+  assert.strictEqual(crm2[4].katipOnay.dsp, "Firma Onayında");
+  assert.strictEqual(C.sicilKok(A(50, "002")), kok(50)); assert.strictEqual(C.araciNo(A(50, "002")), "002");
+});
+const g2 = C.gecmisGuncelle(null, [Object.assign({}, kat2.kayitlar[0], { calisan: 8 })], "2026-12-10");
+const r2 = C.raporHazirla(crm2, kat2, { tarih: "2026-12-11", gecmis: g2, crmSureBirim: "saat" });
+const s2 = ad => r2.sayfalar.find(s => s.ad === ad).satirlar;
+t("DSP uyarısı: çok tehlikeli, çalışan 8'den 11'e çıktı, DSP yok → uyarı ve önceki sayı", () => {
+  const d = s2("DSP Uyarısı");
+  const x = d.find(r => r[5] === A(50, "000"));
+  assert.strictEqual(x[0], "DSP ataması gerekiyor"); assert.strictEqual(x[7], 11); assert.strictEqual(x[8], 8);
+  assert.match(x[11], /önceki çalıştırmada 8 idi, şimdi 11/); assert.match(x[11], /İlker'in kuralı/);
+  assert.ok(r2.vurgu["DSP Uyarısı"].some(([r, c, k]) => r === d.indexOf(x) && k === "kirmizi"));
+  assert.ok(d.some(r => r[5] === A(51, "007") && r[0] === "Kontrol et: tehlike sınıfı yok"));
+  assert.ok(!d.some(r => r[5] === A(51, "000")), "6 çalışan eşiğin altında");
+});
+t("Sözleşme durumu: çalışan 0 ama onaylı kontrol listesinde, başka şantiye adı işaretli", () => {
+  const sd = s2("Sözleşme Durumu");
+  assert.ok(sd.some(r => r[7] === A(50, "002") && r[0] === "Kontrol et: çalışan 0 ama onaylı"));
+  assert.ok(sd.some(r => r[7] === A(50, "000") && r[0] === "Sözleşme çekilebilir" && r[9] === "Uzman"));
+  assert.ok(sd.some(r => r[7] === A(51, "006") && /başka bir şantiyenin/.test(r[11])));
+  assert.ok(sd.some(r => r[7] === A(51, "007") && r[9] === "DSP" && /onay bekliyor/.test(r[0])));
+});
+t("Fuzul raporu: şantiye başına sayfa, Katip çalışan sayısı, CRM'de olmayan taşeron, işaretler", () => {
+  const f = C.grupRaporu(crm2, kat2, { adlar: ["Zeta"], tarih: "2026-12-11" });
+  const ad = f.sayfalar.map(s => s.ad);
+  assert.deepStrictEqual(ad, ["Özet", "ZETA GAYRIMENKUL SANTIYE B", "ZETA YAPI SANTIYE A"]);
+  const a = f.sayfalar[2].satirlar, b = f.sayfalar[1].satirlar;
+  assert.deepStrictEqual(a[0], ["Müşteri Adı", "Sipariş Adı/No", "Atanan Diğer Sağ. Per.", "Atanan Doktor", "Atanan Uzman", "Çalışan Sayısı",
+    "İsg Katip Dsp Onay Durumu", "İsg Katip Hekim Onay Durumu", "İsg Katip Uzman Onay Durumu", "Proje SGK Sicil No-1", "Tehlike Sınıfı", "AÇIKLAMA"]);
+  assert.strictEqual(a[1][9], A(50, "000")); assert.match(a[1][11], /DSP ataması gerekiyor/);
+  assert.match(a[2][11], /Çalışan 0 ama onaylı/);
+  const b0 = b.find(r => r[9] === A(51, "000")); assert.strictEqual(b0[5], 6); assert.match(b0[11], /CRM'de çalışan 5/);
+  assert.match(b.find(r => r[9] === A(51, "006"))[11], /başka şantiyenin/);
+  assert.match(b.find(r => r[9] === A(51, "009"))[11], /CRM'de bu sicilde aktif proje yok/);
+  assert.ok(!f.sayfalar.some(s => s.satirlar.some(r => r[9] === A(52, "000"))), "başka firma girmez");
+  assert.match(f.sayfalar[1].baslik, /sicil kökü/);
+});
+
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
