@@ -418,7 +418,7 @@ t("Personel raporu: sınıf grupları, hekim tam zamanlı ayrımı, formül kont
   const uz = r.sayfalar.find(s => s.ad === "İş Güvenliği Uzmanları").satirlar;
   assert.strictEqual(uz[1][0], "A sınıfı");
   const ub = uz.find(x => x[0] === "Uzman Bir");
-  assert.strictEqual(ub[8], 1830); assert.strictEqual(ub[10], "Evet"); assert.strictEqual(ub[12], "22222222222");
+  assert.strictEqual(ub[8], 1830); assert.strictEqual(ub[10], "Evet"); assert.strictEqual(ub[12], "222******22"); assert.ok(!JSON.stringify(ub).includes("22222222222"));
   assert.ok(r.vurgu["İş Güvenliği Uzmanları"].some(([row, col]) => uz[row][0] === "Uzman Bir" && col === 11));
   const hk = r.sayfalar.find(s => s.ad === "İşyeri Hekimleri").satirlar;
   assert.match(hk[1][0], /Tam zamanlı/); assert.strictEqual(hk[2][0], "Hekim Bir"); assert.strictEqual(hk[3][0], "Part-time");

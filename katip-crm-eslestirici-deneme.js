@@ -81,6 +81,8 @@
     .replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
   // Büyük listelerde (1600+ proje) aynı metin defalarca normalleşir; sonuç saklanır (rapor süresi ~10 kat kısalır).
   const NORM_ON = new Map();
+  // T.C. kimlik no raporlarda yalnız maskeli görünür (İlker, 11 Aralık 22:41: "Maskeli olarak görünebilir sadece"): 123******90.
+  const tcMaske = v => { if (/^\d{3}\*{6}\d{2}$/.test(String(v || "").trim())) return String(v).trim(); const d = String(v == null ? "" : v).replace(/\D/g, ""); return d.length === 11 ? d.slice(0, 3) + "******" + d.slice(-2) : ""; };
   const norm = s => { const k = s == null ? "" : String(s); let v = NORM_ON.get(k); if (v === undefined) { v = normHam(k); if (NORM_ON.size > 200000) NORM_ON.clear(); NORM_ON.set(k, v); } return v; };
   const ROLLER = ["igu", "ih", "dsp"];
   const ROL_AD = { igu: "Uzman", ih: "Hekim", dsp: "DSP" };
@@ -205,7 +207,7 @@
     { k: "cokT", ad: "Çok tehlikeli dk", re: /cok tehlikeli/ },
     { k: "tehT", ad: "Tehlikeli dk", re: /^tehlikeli|tehlikeli (dk|dakika|sure)$/, haric: /(cok|az)/ },
     { k: "azT", ad: "Az tehlikeli dk", re: /az tehlikeli/ },
-    { k: "tc", ad: "T.C. kimlik no (yalnız indirilen Excel'e geçer)", re: TC }
+    { k: "tc", ad: "T.C. kimlik no (raporda maskeli: 123******90)", re: TC }
   ];
 
   // Başlıkları alanlara eşler. Bir kolon yalnız bir alana gider; daha özel alanlar önce seçilir.
@@ -1062,7 +1064,11 @@
     const atSay = { firma: 0, igu: 0, ih: 0, dsp: 0, kontrol: 0, bolgeBos: 0 };
     const ekle = (sira, sonuc, k, c, roller, ne, aciklama) => {
       const satir = katipSatir(k, c);
-      atS.push({ sira, ad: k ? k.firma : c ? c.musteri : "", sicil: k ? k.sicil : c ? c.sicil : "", roller, bolgeBos: !!(bolge && c && bolgeDurumu(c, o.bolge) === "bos"), satir: [sonuc, ...satir, roller.map(r => ROL_AD[r]).join(" + "), ne, c ? c.musteri : "", c ? c.projeNo : "", c ? (c.projeTuru || c.atamaTuru) : "", c ? (c.bolge || (bolge ? "Boş: CRM'de doldurun" : "")) : "", kanalMetni(c), aciklama] });
+      atS.push({ sira, ad: k ? k.firma : c ? c.musteri : "", sicil: k ? k.sicil : c ? c.sicil : "", roller,
+        // Katip'teki çoklu atama planı için (İlker, 11 Aralık 22:42): firma, sicil, gerekli roller ve CRM'de yazan kişiler. T.C. yok.
+        plan: sonuc === "Atanacak" ? { sicil: k ? k.sicil : c ? c.sicil : "", firma: k ? k.firma : c ? c.musteri : "", musteri: c ? c.musteri : "", projeNo: c ? c.projeNo : "",
+          calisan: k && k.calisan != null ? k.calisan : c ? c.calisan : null, tehlike: (c && c.tehlike === "cok" ? "cok" : "") || (k && k.tehlike) || (c && c.tehlike) || "",
+          roller: roller.slice(), crmKisi: Object.fromEntries(roller.map(r => [r, c && c.kisi ? c.kisi[r] || "" : ""])) } : null, bolgeBos: !!(bolge && c && bolgeDurumu(c, o.bolge) === "bos"), satir: [sonuc, ...satir, roller.map(r => ROL_AD[r]).join(" + "), ne, c ? c.musteri : "", c ? c.projeNo : "", c ? (c.projeTuru || c.atamaTuru) : "", c ? (c.bolge || (bolge ? "Boş: CRM'de doldurun" : "")) : "", kanalMetni(c), aciklama] });
     };
     const crmGoruldu = new Set();
     let tedSay = 0;
@@ -1279,7 +1285,7 @@
     sayfalar.unshift(atanacakSayfa);
     sayfalar.unshift({ ad: "Özet", satirlar: oz, ozet: true });
 
-    return { sayfalar, vurgu, E, sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length,
+    return { sayfalar, vurgu, E, atama: atS.filter(x => x.plan).map(x => x.plan), sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length,
       bayi: { cikarilan: bayiDisi.length, projeler: crmList.filter(bayiMi).length, etiketler: bayiEtiketler, okunmamis: crmList.filter(c => !c.bayiOkundu).length, sirketYok: crmList.filter(c => c.bayiOkundu && c.sirketYok).length, crmEtiketler: (o.crmEtiketler || []).filter(e => !TC.test(norm(e))) },
       cuSay: cuS.length, tedarikci: { proje: tedSay, iller: tedIller.length ? (o.tedarikciIller == null ? TEDARIKCI_ILLER : tedarikciListesi(o.tedarikciIller).length ? String(o.tedarikciIller) : "") : "", ilOkunan: crmList.filter(c => c.il).length }, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay, asagiCek: cekSay, coklu: cokluSay, katipKaynak: katipSonuc.kaynak || "otomasyon",
       bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
@@ -1598,11 +1604,11 @@
       if (!rol) rol = sinif ? "igu" : (o.varsayilanRol || "");
       const n = k => sayi(al(row, k));
       kisiler.push({ ad: String(ad).trim(), rol, sinif, toplam: n("toplam"), devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"), bloke: n("bloke"),
-        kalan: n("kalan"), onerilen: n("onerilen"), vize: tarihOku(al(row, "vize")), cokT: n("cokT"), tehT: n("tehT"), azT: n("azT"), tc: al(row, "tc") == null ? "" : String(al(row, "tc")) });
+        kalan: n("kalan"), onerilen: n("onerilen"), vize: tarihOku(al(row, "vize")), cokT: n("cokT"), tehT: n("tehT"), azT: n("azT"), tc: tcMaske(al(row, "tc")) });
     });
     // Tüm süreler dakika (İlker, 11 Aralık: kalan süreler dakika olarak görünmeli).
     const bas = ["Ad soyad", "Sınıf", "Toplam (dk)", "Devam eden (dk)", "İSG prof. onayında bekleyen (dk)", "İşveren onayında bekleyen (dk)", "Bloke (dk)",
-      "Kalan dk (yalnız onaylılar düşülmüş)", "Kalan dk (onay bekleyenler de düşülmüş)", "Önerilen atanabilir (dk, eklenti)", "Formül tutuyor mu", "Vize geçerlilik", "T.C. kimlik no"];
+      "Kalan dk (yalnız onaylılar düşülmüş)", "Kalan dk (onay bekleyenler de düşülmüş)", "Önerilen atanabilir (dk, eklenti)", "Formül tutuyor mu", "Vize geçerlilik", "T.C. kimlik no (maskeli)"];
     const vurgu = {};
     const satir = p => {
       const bek = (p.isgBek || 0) + (p.isvBek || 0);
@@ -1642,7 +1648,7 @@
   // Biçim İlker'in örneği "personel-kalan-dk-raporu" ile aynıdır: İSG Uzmanları, İşyeri Hekimleri, Diğer Sağlık Personelleri, İstatistikler.
   // Kullanılabilir Kalan = Toplam − Devam Eden − Bloke; Önerilen Atanabilir = Kullanılabilir − İSG profesyoneli onayında − işyeri onayında bekleyen.
   // Risk dağılımı (çok tehlikeli / tehlikeli / az tehlikeli dk, sicil sayısı) İSG Hizmet Sözleşmeleri sayfalarından toplanan sözleşmelerden hesaplanır.
-  const PK_BASLIK = ["Ad Soyad", "T.C. Kimlik No", "Toplam Çalışma Süresi (dk)", "Devam Eden Çalışma Süresi", "İSG Profesyoneli Onayında Bekleyen Çalışma Süresi",
+  const PK_BASLIK = ["Ad Soyad", "T.C. Kimlik No (maskeli)", "Toplam Çalışma Süresi (dk)", "Devam Eden Çalışma Süresi", "İSG Profesyoneli Onayında Bekleyen Çalışma Süresi",
     "Hizmet Alan İşyeri Onayında Bekleyen Çalışma Süresi", "Bloke Edilen Çalışma Süresi", "Kullanılabilir Kalan Çalışma Süresi (dk)", "Önerilen Atanabilir Süre",
     "Sertifika No", "Vize Geçerlilik Tarihi", "Sözleşme Tipi"];
   const PK_ALAN = [["ad", /(ad soyad|adi soyadi|personel adi)/], ["tc", TC], ["toplam", /toplam calisma/], ["devam", /devam eden/],
@@ -1669,7 +1675,7 @@
       const rol = /^i?gu\b/.test(ns) ? "igu" : /^ih\b/.test(ns) ? "ih" : /^dsp\b/.test(ns) ? "dsp" : sertifikaRol(tip) || (k.sinif >= 0 && /^[abc]\b/.test(norm(h(r, "sinif"))) ? "igu" : "");
       const sm = norm(h(r, "sinif")).match(/^([abc])\b/) || norm(tip).match(/\b([abc]) sinif/);
       const n = a => sayi(h(r, a)) || 0;
-      const p = { ad, tc: h(r, "tc").replace(/\D/g, ""), rol, sinif: sm ? sm[1].toUpperCase() : "", toplam, devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"),
+      const p = { ad, tc: tcMaske(h(r, "tc")), rol, sinif: sm ? sm[1].toUpperCase() : "", toplam, devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"),
         bloke: n("bloke"), katipKalan: sayi(h(r, "kalan")), sertNo, vize: pkVize(h(r, "vize")), stip: h(r, "stip") };
       p.kalan = p.toplam - p.devam - p.bloke; p.onerilen = p.kalan - p.isgBek - p.isvBek;
       l.push(p);
@@ -1682,7 +1688,7 @@
     const ilk = (...l) => { for (const x of l) if (x >= 0) return x; return -1; };
     const iK = ilk(f(/gorevlendirilen.*ad soyad/), f(/ad soyad/, /(tanimlayan|sonlandiran|onaylayan)/)), iSu = f(/calisma suresi/), iT = f(/tehlike sinif/),
       iS = ilk(f(/hizmet alan.*(sgk|detsis)/), f(/(sgk|detsis|sicil)/)), iSt = f(/sozlesme statu/), iOn = f(/onay durum/),
-      iId = f(/^sozlesme id$/), iR = f(/sertifika tip/), iR2 = f(/sozlesme tip/);
+      iId = f(/^sozlesme id$/), iR = f(/sertifika tip/), iR2 = f(/sozlesme tip/), iBa = f(/baslangic tarih/), iNa = ilk(f(/nace/), f(/(iskolu|faaliyet) kod/));
     // Tehlike sınıfı kolonu yoksa da okunur; risk dağılımı o sözleşmede boş kalır.
     if (iK < 0 || iSu < 0) return null;
     const l = [];
@@ -1694,7 +1700,10 @@
       const dur = /bekle/.test(d) && !/onaylandi/.test(norm(c(iOn))) ? (/profesyonel/.test(d) ? "isgBek" : /(isyeri|isveren|hizmet alan)/.test(d) ? "isvBek" : "bek") : "devam";
       const rol = sertifikaRol(c(iR)) || sertifikaRol(c(iR2)) || { Uzman: "igu", Hekim: "ih", DSP: "dsp" }[satirRolu(r.join(" "))] || "";
       const sicil = c(iS).replace(/\D/g, "");
-      l.push({ id: c(iId), kisi, rol, sicil, sure, teh: iT >= 0 ? tehlikeKodu(c(iT)) : null, dur });
+      const x = { id: c(iId), kisi, rol, sicil, sure, teh: iT >= 0 ? tehlikeKodu(c(iT)) : null, dur };
+      // Başlangıç tarihi ve NACE kodu çoklu hizmet sözleşmesi listesi için (İlker, 11 Aralık 23:07); kolon yoksa alan eklenmez.
+      if (c(iBa)) x.bas = c(iBa); if (c(iNa)) x.nace = c(iNa);
+      l.push(x);
     }
     return l;
   }
@@ -1754,7 +1763,7 @@
       const tip = c(iTip), no = c(iNo), ns = norm(no);
       const rol = /^i?gu\b/.test(ns) ? "igu" : /^ih\b/.test(ns) ? "ih" : /^dsp\b/.test(ns) ? "dsp" : sertifikaRol(tip) || sertifikaRol(r.join(" "));
       const sm = norm(tip).match(/\b([abc]) sinifi/);
-      l.push({ id: c(iId), kisi, tc: c(iTc).replace(/\D/g, ""), rol, sinif: sm ? sm[1].toUpperCase() : "", sertNo: no, vize: c(iV) ? pkVize(c(iV)) : "",
+      l.push({ id: c(iId), kisi, tc: tcMaske(c(iTc)), rol, sinif: sm ? sm[1].toUpperCase() : "", sertNo: no, vize: c(iV) ? pkVize(c(iV)) : "",
         stip: c(iSt), sure: sure || 0, durum, bas: c(iBa) });
     }
     return l;
@@ -1799,14 +1808,14 @@
       ws.getRow(1).eachCell(c => { c.fill = dolgu("FFE0E0E0"); c.font = { bold: true }; c.alignment = { horizontal: "center", vertical: "top", wrapText: true }; });
       gen.forEach((g, i) => { ws.getColumn(i + 1).width = g; });
     };
-    const veri = p => [p.ad, p.tc || "", p.toplam, p.devam, p.isgBek, p.isvBek, p.bloke, p.kalan, p.onerilen, p.sertNo, p.vize, p.stip];
+    const veri = p => [p.ad, tcMaske(p.tc), p.toplam, p.devam, p.isgBek, p.isvBek, p.bloke, p.kalan, p.onerilen, p.sertNo, p.vize, p.stip];
     const toplamYaz = (ws, satirlar) => { ws.addRow([]); satirlar.forEach(t => { const r = ws.addRow([t]); r.getCell(1).font = { bold: true }; }); };
     const top = l => l.reduce((a, p) => a + p.kalan, 0);
     const SINIF_RENK = { A: "FFFF0000", B: "FFFFA500", C: "FF008000" };
     // İSG Uzmanları
     const uz = pkSirala(kisiler.filter(p => p.rol === "igu")).sort((a, b) => (a.sinif || "Z").localeCompare(b.sinif || "Z"));
     let ws = wb.addWorksheet("İSG Uzmanları");
-    baslikYaz(ws, ["Uzmanlık Sınıfı"].concat(PK_BASLIK), [11.17, 26.17, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
+    baslikYaz(ws, ["Uzmanlık Sınıfı"].concat(PK_BASLIK), [11.17, 26.17, 13.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
     uz.forEach(p => { const r = ws.addRow([p.sinif || "?"].concat(veri(p))); const a = r.getCell(1);
       if (SINIF_RENK[p.sinif]) { a.fill = dolgu(SINIF_RENK[p.sinif]); a.font = { color: { argb: "FFFFFFFF" } }; } a.alignment = { horizontal: "center" };
       r.getCell(10).fill = dolgu(pkOlcek(p.onerilen)); });
@@ -1814,12 +1823,12 @@
     // Hekim ve DSP
     for (const [ad, rol, g0] of [["İşyeri Hekimleri", "ih", 24.17], ["Diğer Sağlık Personelleri", "dsp", 18.17]]) {
       const l = pkSirala(kisiler.filter(p => p.rol === rol));
-      ws = wb.addWorksheet(ad); baslikYaz(ws, PK_BASLIK, [g0, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
+      ws = wb.addWorksheet(ad); baslikYaz(ws, PK_BASLIK, [g0, 13.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]);
       l.forEach(p => { const r = ws.addRow(veri(p)); r.getCell(9).fill = dolgu(pkOlcek(p.onerilen)); });
       toplamYaz(ws, [`Grup Toplam Kullanılabilir Kalan Süre: ${top(l)} dk`]);
     }
     const rolsuz = kisiler.filter(p => !p.rol);
-    if (rolsuz.length) { ws = wb.addWorksheet("Rolü Okunamayan"); baslikYaz(ws, PK_BASLIK, [24.17, 12.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]); pkSirala(rolsuz).forEach(p => ws.addRow(veri(p))); }
+    if (rolsuz.length) { ws = wb.addWorksheet("Rolü Okunamayan"); baslikYaz(ws, PK_BASLIK, [24.17, 13.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 14.17, 11.17, 11.17, 13.17]); pkSirala(rolsuz).forEach(p => ws.addRow(veri(p))); }
     // İstatistikler
     ws = wb.addWorksheet("İstatistikler");
     [24.17, 15.17, 15.17, 15.17, 17.17, 19.17, 17.17, 14.17, 14.17].forEach((g, i) => { ws.getColumn(i + 1).width = g; });
@@ -1905,13 +1914,14 @@
     l.sort((a, b) => a.sicil.localeCompare(b.sicil) || a.rol.localeCompare(b.rol));
     return l;
   }
-  const cekMetni = (l, tarih, coklu) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l, coklu: coklu || [] });
+  const cekMetni = (l, tarih, coklu, atama) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l, coklu: coklu || [], atama: atama || [] });
   function cekOku(metin) {
     const t = String(metin || "").trim();
     const j = t.indexOf(CEK_ISARET); if (j < 0) throw new Error("Bu metin eşleştiricinin aşağı çekme listesi değil. CRM'deki panelde \"Katip için listeyi kopyala\"ya basıp buraya yapıştırın");
     const v = JSON.parse(t.slice(j + CEK_ISARET.length).trim());
     if (!v || !Array.isArray(v.liste)) throw new Error("Liste okunamadı");
     if (!Array.isArray(v.coklu)) v.coklu = [];
+    if (!Array.isArray(v.atama)) v.atama = [];
     return v;
   }
   // Katip tablosunda satır seçimi için: satır metninde sicil (ayraçsız) ve rol geçiyor mu. Sertifika tipinden rol okunur.
@@ -1970,11 +1980,46 @@
       .sek{display:flex;gap:6px;margin:6px 0}.sek button{flex:1}.sek button.a{background:#226E65;color:#fff}
       .g{flex:1;overflow:auto}.bh{display:flex;align-items:center;gap:6px;width:100%;border:0;border-bottom:1px solid #E3ECEA;background:#FAFCFC;padding:7px 12px;font:inherit;font-weight:600;color:#226E65;cursor:pointer;text-align:left}
       .bh .ok2{flex:1}.bh .oz{font-weight:400;color:#5B6B78;font-size:12px}.kap .i{display:none}.bl{border-bottom:1px solid #E3ECEA}
-    </style><div class="p"><div class="b"><b>Katip–CRM paneli</b><span class="chip" title="Açık olan kod">v${SURUM} · ${esc0(DERLEME)}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
+      .v[hidden]{display:none}.mn{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+      button.is{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 11px;background:#fff;border:1px solid #E3EBED;border-radius:12px;cursor:pointer;font:inherit;color:inherit}
+      button.is:hover{border-color:#9FD3CB;background:#F7FCFB}
+      button.is i{font-style:normal;width:28px;height:28px;border-radius:9px;background:#E2F1EE;color:#226E65;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+      button.is b{display:block;font-size:13px;font-weight:600}button.is small{display:block;font-size:12px;color:#5D6C7A;margin-top:1px}
+      button.is::after{content:"›";margin-left:auto;padding-left:6px;font-size:20px;color:#8A97A3}
+      button.is.ikincil{background:transparent;border-style:dashed}button.is.baska{opacity:.75}
+      .isbas{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #E3ECEA}.isbas b{font-size:14px}
+      button.geri{height:30px;padding:0 10px;border:1px solid #D5DFE2;border-radius:9px;background:#fff;color:#3F5060;font:inherit;font-size:12px;cursor:pointer;flex:none}
+      .mesaj{margin:0 12px 10px;padding:8px 10px;border-radius:10px;background:#FFF8E1;color:#5B4A00;font-size:12px}.mesaj:empty{display:none}
+      .fk{border:1px solid #E3ECEA;border-radius:10px;padding:8px;margin:8px 0}.fk .f{font-weight:600}.fk .n{font:12px monospace;color:#5B6B78}
+      .dk{display:inline-block;border:1px solid #E3ECEA;border-left-width:3px;border-radius:6px;padding:0 6px;margin:2px 4px 2px 0;font-size:12px}
+      .rk{border:1px solid #E3ECEA;border-radius:8px;padding:6px 8px;margin:6px 0;background:#FAFCFC}.rk.var{background:#EEF8F1;border-color:#BFE3CA}.rk.bkl{background:#FFF4EA;border-color:#F3C9A2}.rk.yok{color:#5B6B78}
+      .rk select{width:100%;margin:4px 0;font:inherit}.pl{border:2px solid #9FC9C2;border-radius:12px;padding:8px;margin:8px 0;background:#F7FCFB}
+      button.d.kir{border-color:#E3A6A6;background:#FDECEC;color:#B4232A}button.d.ana{background:#226E65;color:#fff}button.d[disabled]{opacity:.45;cursor:default}
+      .szk{border:2px solid #7CC48E;border-radius:12px;padding:8px;margin:8px 0;background:#F1FAF3}.szk>.f{color:#2E7D46;font-weight:700}
+      .szyuz{position:sticky;bottom:0;text-align:right;padding:6px 0;background:linear-gradient(transparent,#fff 40%)}
+      input[data-k="szara"]{width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;border:2px solid #22303A;border-radius:8px;margin:4px 0}
+      table.ot{width:100%;border-collapse:collapse;font-size:12px}table.ot td,table.ot th{border:1px solid #E3ECEA;padding:3px 5px;text-align:left;vertical-align:top}
+    </style><div class="p"><div class="b"><b>Katip–CRM Eşleştirici<br><span class="not" style="font-weight:400">Yalnız okur; çoklu atamada Katip'e yalnız "Atamaları gerçekleştir"e siz basınca gider</span></b><span class="chip" title="Açık olan kod">v${SURUM} · ${esc0(DERLEME)}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
       <div class="g" data-k="govde">
-      <div class="bl" data-bl="kt"><button class="bh" data-ac="kt"><span data-ok>▾</span><span class="ok2">Raporlar ve sayfa okuma</span><span class="oz" data-oz="kt"></span></button><div class="i" data-k="kt"></div></div>
-      <div class="bl" data-bl="canli"><button class="bh" data-ac="canli"><span data-ok>▾</span><span class="ok2">Çoklu atama</span><span class="oz" data-oz="canli"></span></button><div class="i" data-k="canli"></div></div>
-      <div class="bl" data-bl="ic"><button class="bh" data-ac="ic"><span data-ok>▾</span><span class="ok2">Aşağı çekme listesi</span><span class="oz" data-oz="ic"></span></button><div class="i" data-k="ic"></div></div>
+      <div class="v" data-k="v-menu"><div class="mn">
+        <div class="not">Yapacağınız işi seçin. Menü CRM'de ve Katip'te aynıdır; öteki sitede çalışan bir işe basınca hangi sitede açılacağı yazar.</div>
+        <button class="is" data-git="esles"><i>1</i><span><b>Atama kontrolü (CRM ↔ Katip)</b><small>Rapor CRM'de alınır; burada aşağı çekme listesi <span data-oz="ic"></span></small></span></button>
+        <button class="is baska" data-git="firma"><i>2</i><span><b>Firma raporu (Fuzul, Rossmann…)</b><small>CRM'de çalışır</small></span></button>
+        <button class="is" data-git="pers"><i>3</i><span><b>Personel kalan süreleri (dakika)</b><small>Uzman, hekim ve DSP kalan dakikaları, vize uyarısı</small></span></button>
+        <button class="is" data-git="ay"><i>4</i><span><b>Aylık çalışan sayısı</b><small>Firma başına günlük çalışan sayıları ve aylık ortalama</small></span></button>
+        <button class="is" data-git="oku"><i>5</i><span><b>Katip'i oku (sekmeler ve tüm sayfalar)</b><small>Devam Eden, Onay Bekleyen, Güncellenmesi Gereken <span data-oz="kt"></span></small></span></button>
+        <button class="is" data-git="plan"><i>6</i><span><b>Çoklu atama yap</b><small>Firma altında kişi seç, plana ekle, sonra hepsini birden <span data-oz="plan"></span></small></span></button>
+        <button class="is" data-git="canli"><i>7</i><span><b>Aynı rolde birden fazla sözleşme</b><small>Bir işyerinde aynı görevde iki kişi <span data-oz="canli"></span></small></span></button>
+        <button class="is" data-git="soz"><i>8</i><span><b>Çoklu hizmet sözleşmesi</b><small>Firmaları arayın, sözleşmeleri seçin, topluca indirin <span data-oz="soz"></span></small></span></button>
+        <button class="is ikincil" data-git="ayar"><i>⚙</i><span><b>Ayarlar</b><small>Sayfa geçme, okunan satırları temizleme</small></span></button>
+      </div><div class="mesaj" data-k="menumesaj"></div></div>
+      <div class="v" data-k="v-is" hidden><div class="isbas"><button class="geri" data-k="anamenu">← Ana menü</button><b data-k="isad"></b></div>
+        <div class="i" data-k="kt" data-is="kt"></div>
+        <div class="i" data-k="plan" data-is="plan"></div>
+        <div class="i" data-k="canli" data-is="canli"></div>
+        <div class="i" data-k="soz" data-is="soz"></div>
+        <div class="i" data-k="ic" data-is="ic"></div>
+      </div>
       </div></div>`;
     document.documentElement.appendChild(host);
     const $ = k => kok.querySelector(`[data-k="${k}"]`);
@@ -1998,10 +2043,27 @@
         const w = Math.round(p.offsetWidth), h = Math.round(p.offsetHeight); if (!w || !h || $("govde").style.display === "none") return;
         if (w !== kAyar.w || h !== kAyar.h) { kAyar.w = w; kAyar.h = h; yaz(A_KPANEL, kAyar); } }, 300); }).observe(p); }
     })();
-    const bolumAyarla = () => kok.querySelectorAll("[data-bl]").forEach(b => { const k = b.getAttribute("data-bl"), kp = !!kAyar.kapali[k];
-      b.classList.toggle("kap", kp); b.querySelector("[data-ok]").textContent = kp ? "▸" : "▾"; });
-    kok.querySelectorAll("[data-ac]").forEach(b => b.onclick = () => { const k = b.getAttribute("data-ac"); kAyar.kapali[k] = !kAyar.kapali[k]; yaz(A_KPANEL, kAyar); bolumAyarla(); });
-    bolumAyarla();
+    // Tek menü (İlker, 11 Aralık 22:39: "tek menü olsun… Kafa karışıklığı olmasın"): CRM'deki menünün aynısı, Katip işleri ayrı satırlarda.
+    // Öteki sitede çalışan satır da görünür; basınca hangi sitede açılacağı yazar. Açık iş bu tarayıcıda hatırlanır.
+    const IS_AD = { esles: "Atama kontrolü: aşağı çekme listesi", pers: "Personel kalan süreleri", ay: "Aylık çalışan sayısı", oku: "Katip'i oku",
+      plan: "Çoklu atama yap", canli: "Aynı rolde birden fazla sözleşme", soz: "Çoklu hizmet sözleşmesi", ayar: "Ayarlar" };
+    const IS_KUTU = { esles: "ic", pers: "kt", ay: "kt", oku: "kt", ayar: "kt", plan: "plan", canli: "canli", soz: "soz" };
+    let acikIs = null;
+    const git = ad => {
+      $("menumesaj").textContent = "";
+      if (ad === "firma") { $("menumesaj").textContent = "Firma raporu CRM'de çalışır: MyBasicCRM'i açıp aynı yer imine basın; aynı menü orada da açılır ve 2. satırdan rapor alınır."; return; }
+      acikIs = IS_AD[ad] ? ad : null; kAyar.is = acikIs; yaz(A_KPANEL, kAyar);
+      $("v-menu").hidden = !!acikIs; $("v-is").hidden = !acikIs;
+      if (!acikIs) return;
+      $("isad").textContent = IS_AD[acikIs];
+      kok.querySelectorAll("[data-is]").forEach(e => { e.hidden = e.getAttribute("data-is") !== IS_KUTU[acikIs]; e.style.display = e.hidden ? "none" : ""; });
+      if (IS_KUTU[acikIs] === "kt") { ktMod = { pers: "pers", ay: "ay", ayar: "ayar" }[acikIs] || "oku"; ktCiz(); }
+      if (acikIs === "plan") planCiz();
+      if (acikIs === "soz") sozCiz();
+    };
+    kok.querySelectorAll("[data-git]").forEach(b => b.onclick = () => git(b.getAttribute("data-git")));
+    $("anamenu").onclick = () => git(null);
+    let ktMod = "oku";
     const ozet = (k, m) => { const e = kok.querySelector(`[data-oz="${k}"]`); if (e) e.textContent = m || ""; };
     const kBar = kok.querySelector(".b"); kBar.style.cursor = "move"; kBar.title = "Tutup sürükleyerek taşıyın";
     kBar.addEventListener("pointerdown", e => {
@@ -2171,9 +2233,10 @@
     for (const k of ["ps", "hs", "oz", "t"]) kt[k] = kt[k] || {};
     const tcBellek = new Map(), ktGun = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
     const ktSaat = t => { if (!t) return ""; const d = new Date(t); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
-    const tcsiz = o => { const c = Object.assign({}, o); delete c.tc; return c; };
+    const tcsiz = o => { const c = Object.assign({}, o); c.tc = tcMaske(c.tc); return c; };
     function ktTara() {
-      let degisti = false; const simdi = Date.now(), ozt = { devam: [], bek: [], ps: [], oz: [] };
+      let degisti = false; const simdi = Date.now(), ozt = { devam: [], bek: [], ps: [], oz: [], gg: [] };
+      let sk; const sekmeSimdi = () => (sk === undefined ? (sk = aktifSekme()) : sk);
       for (const tablo of document.querySelectorAll("table")) {
         if (host.contains(tablo)) continue;
         const B = basliklar(tablo); if (!B.length) continue;
@@ -2182,10 +2245,14 @@
         if (tur === "personel") {
           for (const x of pkPersonelSozlesmeleri(B, satirlar) || []) {
             const a = x.id || [norm(x.kisi), x.sertNo, x.sure, x.bas].join("|"); ozt.ps.push(a);
-            if (x.tc) tcBellek.set(norm(x.kisi), x.tc);
             kt.ps[a] = tcsiz(x); kt.t.ps = simdi; degisti = true;
           }
         } else if (tur === "hizmet") {
+          // Tüm Sözleşmeler okunmaz; Güncellenmesi Gereken satırları ayrı sayılır, aylık sayıma ve sözleşme listesine katılmaz
+          // (İlker'e soruluyor). Satır anahtarlarında T.C. tutulmaz.
+          const sek = sekmeSimdi();
+          if (sek === "tum") continue;
+          if (sek === "guncel") { satirlar.forEach(r => ozt.gg.push(norm(r.join(" ")).replace(/\b\d{11}\b/g, "#").slice(0, 300))); continue; }
           const sz = pkSozlesmeler(B, satirlar);
           if (sz) for (const x of sz) { kt.hs[pkAnahtar(x)] = x; kt.t.hs = simdi; degisti = true; ozt[x.dur === "devam" ? "devam" : "bek"].push(pkAnahtar(x)); }
           // Süre kolonu yoksa satırlar yine sayılır (sekme ve tam okuma için); sözleşme kaydı tutulmaz.
@@ -2193,10 +2260,10 @@
           const cl = ktCalisanlar(B, satirlar);
           if (cl && cl.length) { ktG = calisanGecmis(ktG, cl, ktGun()); kt.t.cal = simdi; yaz(A_KTG, ktG); degisti = true; }
         } else if (tur === "ozet") {
-          for (const x of pkKisiler(B, satirlar) || []) { ozt.oz.push(norm(x.ad) + "|" + x.rol); if (x.tc) tcBellek.set(norm(x.ad), x.tc); kt.oz[norm(x.ad) + "|" + x.rol] = tcsiz(x); kt.t.oz = simdi; degisti = true; }
+          for (const x of pkKisiler(B, satirlar) || []) { ozt.oz.push(norm(x.ad) + "|" + x.rol); kt.oz[norm(x.ad) + "|" + x.rol] = tcsiz(x); kt.t.oz = simdi; degisti = true; }
         }
       }
-      if (degisti) { yaz(A_KT, kt); ktCiz(); canliCoklu(); }
+      if (degisti) { yaz(A_KT, kt); ktCiz(); canliCoklu(); if (acikIs === "soz") sozListe(); }
       ozt.degisti = degisti; return ozt;
     }
     const exceljsYukle = () => window.ExcelJS ? Promise.resolve(window.ExcelJS) : new Promise((ok, no) => {
@@ -2210,7 +2277,7 @@
     }
     function ktKisiler() {
       const oz = Object.values(kt.oz), hs = Object.values(kt.hs), ps = Object.values(kt.ps);
-      const tcEkle = p => Object.assign({}, p, { tc: tcBellek.get(norm(p.ad)) || "" });
+      const tcEkle = p => tcsiz(p);
       if (oz.length) return { kisiler: oz.map(tcEkle), kaynak: "Katip personel kalan süre listesi", bek: 0, esl: [] };
       const b = pkBirlestir(ps, hs);
       return { kisiler: b.kisiler.map(tcEkle), kaynak: "Katip İSG Personel Sözleşme Süreci ve İSG Hizmet Sözleşmeleri sayfaları", bek: b.bekSahipsiz, esl: b.eslesmeyen };
@@ -2237,60 +2304,171 @@
     const kisaTanim = e => { const t = e.tagName.toLowerCase(), l = (e.getAttribute("aria-label") || e.getAttribute("title") || e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 30);
       return `${t}${l ? ' "' + l + '"' : ""}`; };
     function yakinlik(e, tablo) { let k = e, n = 0; while (k && n < 16) { if (k.contains(tablo)) return n; k = k.parentElement; n++; } return 99; }
+    // Eski öğretme kaydı tek bir öğeyi metniyle tutuyordu; metin bir sayfa numarasıysa ("4") panel hep o numaraya basıyordu (İlker, 11 Aralık 22:35).
+    // Böyle kayıtlar artık yok sayılır ve silinir; numaralı sayfalama öğretilince yalnız sayfalama kutusu hatırlanır.
     function ogrenilenTus() {
-      const o = oku(A_KSONRAKI); if (!o || !o.tag) return [];
+      const o = oku(A_KSONRAKI); if (!o || !o.tag || o.numara) return [];
+      if (/^\d+$/.test(o.metin || "")) { yaz(A_KSONRAKI, null); return []; }
       return [...document.querySelectorAll(o.tag)].filter(e => !host.contains(e)
         && (!o.aria || e.getAttribute("aria-label") === o.aria) && (!o.title || e.getAttribute("title") === o.title)
         && (o.cls || []).every(c => e.classList.contains(c)) && (!o.metin || e.textContent.replace(/\s+/g, " ").trim() === o.metin));
     }
-    function sonrakiTus() {
-      const tablo = okunanTablo(); if (!tablo) return { yok: "Bu sayfada okunacak tablo yok." };
+    // ---- Numaralı sayfalama (Katip: en altta 1 2 3 4 5 ve oklar; İlker, 11 Aralık 22:33) ----
+    // Her adımda açık sayfanın numarası okunur ve bir fazlasına basılır. O numara görünmüyorsa "…" ya da sonraki oka basılır;
+    // hiçbiri yoksa son sayfadır. Sayfa boyutu seçimi gibi ardışık olmayan sayılar sayfalama sayılmaz.
+    const SAYI_RE = /^\d{1,4}$/, UC_RE = /^(\.{2,3}|…)$/;
+    const gizli = e => !!e.closest("[hidden],[style*='display: none'],[style*='display:none'],[style*='visibility: hidden']");
+    const metinOf = e => (e.textContent || "").replace(/\s+/g, " ").trim();
+    // Veri satırındaki sayı hücresi (ör. çalışan sayısı) sayfa numarası değildir: satırda yazı içeren en az iki hücre varsa veri satırıdır.
+    function veriHucresi(e) { const td = e.closest("td,th"); if (!td) return false; const tr = td.parentElement; if (!tr || !tr.cells || tr.cells.length < 3) return false;
+      return [...tr.cells].filter(c => /[a-zA-ZçğıöşüÇĞİÖŞÜ]/.test(c.textContent || "")).length >= 2; }
+    function tiklanir(x, sinir) { for (let k = x; k && k !== sinir; k = k.parentElement) if (k.matches && k.matches("a[href],a[onclick],button,[onclick],[role=button],[role=link],input[type=button],input[type=submit]")) return !k.disabled; return false; }
+    function aktifIsaret(x, sinir) { for (let k = x, n = 0; k && n < 3 && k !== sinir; k = k.parentElement, n++) { const ac = k.getAttribute("aria-current");
+      if ((ac && ac !== "false") || k.getAttribute("aria-selected") === "true" || k.getAttribute("aria-pressed") === "true"
+        || /(^|[\s_-])(active|current|selected|highlight|highlighted|secili|aktif|cur|curr|is-active|is-current)([\s_-]|$)|dxp-current|p-highlight|ui-state-active|ui-state-highlight/i.test(sinifMetni(k))) return true; } return false; }
+    const kutuIzi = k => ({ tag: k.tagName.toLowerCase(), cls: [...k.classList].filter(c => !/(active|disabled|focus|hover|selected|highlight|current)/i.test(c)).slice(0, 3) });
+    const kutuUyar = (k, iz) => !iz || (k.tagName.toLowerCase() === iz.tag && (iz.cls || []).every(c => k.classList.contains(c)));
+    function numaraGruplari() {
+      const og = [...document.querySelectorAll("a,button,span,li,td,b,strong,em,div,label,[role=button]")].filter(e => {
+        if (host.contains(e)) return false; const t = metinOf(e); if (!SAYI_RE.test(t)) return false;
+        if ([...e.children].some(c => metinOf(c) === t)) return false;
+        return !gizli(e) && !veriHucresi(e) && !e.closest("select,option,thead,th");
+      });
+      const kutular = new Set();
+      for (const e of og) { let k = e.parentElement; for (let n = 0; k && n < 4; k = k.parentElement, n++) if (og.some(x => x !== e && k.contains(x))) { kutular.add(k); break; } }
+      const gr = [];
+      for (const k of kutular) {
+        if ([...kutular].some(b => b !== k && k.contains(b) && og.filter(x => b.contains(x)).length === og.filter(x => k.contains(x)).length)) continue;
+        const l = og.filter(x => k.contains(x)), s = l.map(x => +metinOf(x)), sr = [...new Set(s)].sort((a, b) => a - b);
+        if (l.length < 2 || sr.length !== l.length || l.length > 60) continue;
+        let bir = 0, diger = 0; for (let i = 1; i < sr.length; i++) (sr[i] - sr[i - 1] === 1 ? bir++ : diger++);
+        if (!bir || diger > 2) continue;
+        gr.push({ kap: k, l });
+      }
+      return gr;
+    }
+    function aktifNumara(l, kap) {
+      const a = l.filter(x => aktifIsaret(x, kap)); if (a.length === 1) return a[0];
+      const t = l.map(x => tiklanir(x, kap)); if (t.filter(v => !v).length === 1 && t.some(v => v)) return l[t.indexOf(false)];
+      const p = l.filter(x => pasifMi(x) && !pasifMi(kap)); if (p.length === 1) return p[0];
+      if (l.length >= 3) { const st = l.map(x => { const s = getComputedStyle(x), u = x.parentElement ? getComputedStyle(x.parentElement) : {};
+          return [s.fontWeight, s.color, s.backgroundColor, u.backgroundColor, s.textDecorationLine, s.borderColor].join("|"); });
+        const say = {}; st.forEach(v => { say[v] = (say[v] || 0) + 1; }); const tek = st.filter(v => say[v] === 1);
+        if (tek.length === 1) return l[st.indexOf(tek[0])]; }
+      return null;
+    }
+    // Okunan tabloya en yakın numaralı sayfalama ve açık sayfa. iz: öğretilen sayfalama kutusu.
+    function numaraDurumu(tablo) {
+      const o = oku(A_KSONRAKI), iz = o && o.numara ? o.kap : null;
+      const gr = numaraGruplari().filter(g => !host.contains(g.kap)).map(g => ({ ...g, d: yakinlik(g.kap, tablo), iz: kutuUyar(g.kap, iz),
+        sonra: tablo.contains(g.kap) || !!(tablo.compareDocumentPosition(g.kap) & 4) })).filter(g => g.d <= 15)
+        .sort((a, b) => (b.iz - a.iz) || (b.sonra - a.sonra) || a.d - b.d);
+      const g = gr[0]; if (!g) return null;
+      const ak = aktifNumara(g.l, g.kap), n = ak ? +metinOf(ak) : null;
+      const no = k => g.l.find(x => +metinOf(x) === k);
+      const ucSonra = ref => [...g.kap.querySelectorAll("a,button,span,li,[role=button]")].filter(x => UC_RE.test(metinOf(x)) && ![...x.children].some(c => UC_RE.test(metinOf(c)))
+        && (ref.compareDocumentPosition(x) & 4) && tiklanir(x, g.kap))[0] || null;
+      const enBuyuk = g.l.reduce((a, b) => +metinOf(b) > +metinOf(a) ? b : a);
+      const aralik = `${metinOf(g.l[0])}–${metinOf(enBuyuk)}`;
+      return { ...g, ak, n, no, ucSonra, enBuyuk, aralik };
+    }
+    // Ok ya da "Sonraki" yazılı tuş adayları (puanlı). En az puan: 4 ise yalnız gerçek ok/sonraki tuşları.
+    function okAday(tablo, enAz) {
       const puan = new Map(), ekle = (e, p, n) => { if (!e || host.contains(e)) return; const d = yakinlik(e, tablo); if (d > 15) return; const o = puan.get(e); if (!o || o.p < p) puan.set(e, { p, d, n }); };
       for (const e of ogrenilenTus()) ekle(e, 9, "öğrenilen tuş");
       for (const sec of SONRAKI_SEC) for (const e of document.querySelectorAll(sec)) ekle(e, 6, "sayfalama tuşu");
-      for (const e of document.querySelectorAll("button,a,[role=button],li,span,i,svg,em")) {
-        if (host.contains(e) || e.closest("table") === tablo && e.closest("tbody")) continue;
+      for (const e of document.querySelectorAll("button,a,[role=button],li,span,i,svg,em,img")) {
+        if (host.contains(e) || e.closest("table") === tablo && e.closest("tbody") && veriHucresi(e)) continue;
         const t = tikla(e); if (puan.has(t) && puan.get(t).p >= 6) continue;
-        const etk = tusEtiketi(t), ham = (t.textContent || "").replace(/\s+/g, "").trim();
-        if (YASAK.test(etk) || YASAK.test(norm(sinifMetni(t)))) continue;
+        const img = e.tagName === "IMG" ? e : t.querySelector && t.querySelector("img[alt],img[title]");
+        const etk = norm([tusEtiketi(t), img && img.getAttribute("alt"), img && img.getAttribute("title")].filter(Boolean).join(" ")), ham = (t.textContent || "").replace(/\s+/g, "").trim();
+        if (YASAK.test(etk) || YASAK.test(norm(sinifMetni(t))) || YASAK.test(norm(sinifMetni(e)))) continue;
         if (/\b(sonraki|ileri|next)\b/.test(etk) && etk.length < 40) ekle(t, 5, "sonraki yazılı tuş");
-        else if (/(^|\s)(next|sonraki|pager-next|page-next)(\s|$|-)/i.test(sinifMetni(t))) ekle(t, 5, "sonraki sınıflı tuş");
+        else if (/(^|\s)(next|sonraki|pager-next|page-next)(\s|$|-)/i.test(sinifMetni(t)) || /(^|[\s_-])p?next([\s_-]|$)|[a-z]pnext|pagernext|nextpage|btn-next/i.test(sinifMetni(e))) ekle(t, 5, "sonraki sınıflı tuş");
         else if (/^(›|>|→|❯|⟩|▶|►|⏵)$/.test(ham)) ekle(t, 4, `"${ham}" tuşu`);
         else if ((IKON.test(sinifMetni(e)) || /^(chevron_right|navigate_next|keyboard_arrow_right|arrow_forward_ios)$/.test(ham)) && ham.length < 25) ekle(t, 4, "sağ ok simgeli tuş");
         else if (ham === "»" && !/son|last/.test(etk)) ekle(t, 1, '"»" tuşu');
       }
-      let l = [...puan.entries()].sort((a, b) => b[1].p - a[1].p || a[1].d - b[1].d);
-      // "»" yalnız başka aday yoksa (birçok sayfalamada son sayfaya gider).
+      let l = [...puan.entries()].filter(x => x[1].p >= (enAz || 1)).sort((a, b) => b[1].p - a[1].p || a[1].d - b[1].d);
       if (l.length && l[0][1].p === 1 && l.some(x => x[1].p > 1)) l = l.filter(x => x[1].p > 1);
-      if (l.length) { const [e, x] = l[0]; return { e, tablo, nasil: `${x.n}: ${kisaTanim(e)}` }; }
-      // Etkin sayfa numarasının bir fazlası (ör. 3 etkinse "4").
-      for (const e of document.querySelectorAll("[aria-current='page'],.active,.current,.selected,.p-highlight,.ui-state-active,[aria-selected='true']")) {
-        if (host.contains(e) || yakinlik(e, tablo) > 15) continue;
-        const n = parseInt((e.textContent || "").trim(), 10); if (!(n > 0) || String(n) !== (e.textContent || "").trim()) continue;
-        const kap = e.parentElement && e.parentElement.parentElement; if (!kap) continue;
-        const s = [...kap.querySelectorAll("button,a,[role=button],li,span")].find(x => x !== e && !x.contains(e) && (x.textContent || "").trim() === String(n + 1));
-        if (s) return { e: tikla(s), tablo, nasil: `sayfa numarası ${n + 1}`, numara: true };
-        return { e: null, tablo, nasil: `sayfa numarası ${n}`, sonNumara: true };
+      return l.length ? { e: l[0][0], nasil: `${l[0][1].n}: ${kisaTanim(l[0][0])}`, p: l[0][1].p } : null;
+    }
+    // sayac: panelin kendi sayfa sayacı; açık sayfa işaretlenmemişse onunla gidilir.
+    function sonrakiTus(sayac) {
+      const tablo = okunanTablo(); if (!tablo) return { yok: "Bu sayfada okunacak tablo yok." };
+      const g = numaraDurumu(tablo), og = ogrenilenTus().length ? okAday(tablo, 9) : null;
+      if (og) return { ...og, tablo };
+      if (g && g.ak) {
+        const s = g.no(g.n + 1); if (s) return { e: tikla(s), tablo, nasil: `sayfa numarası ${g.n + 1}`, hedef: g.n + 1, acik: g.n };
+        const u = g.ucSonra(g.ak); if (u) return { e: tikla(u), tablo, nasil: `"…" ile ${g.n + 1}. sayfa`, hedef: g.n + 1, acik: g.n };
+        const ok = okAday(tablo, 4); if (ok && !pasifMi(ok.e)) return { ...ok, tablo, hedef: g.n + 1, acik: g.n };
+        return { e: null, tablo, sonNumara: true, nasil: `sayfa ${g.n} son sayfa`, acik: g.n };
+      }
+      const ok = okAday(tablo, 1); if (ok) return { ...ok, tablo, acik: g && g.ak ? g.n : null };
+      if (g && sayac) {
+        const s = g.no(sayac + 1); if (s) return { e: tikla(s), tablo, nasil: `sayfa numarası ${sayac + 1} (açık sayfa işaretlenmemiş, sayaçla gidiliyor)`, hedef: sayac + 1 };
+        const u = g.ucSonra(g.enBuyuk); if (u && sayac >= +metinOf(g.enBuyuk)) return { e: tikla(u), tablo, nasil: `"…" ile ${sayac + 1}. sayfa (sayaçla)`, hedef: sayac + 1 };
+        return { e: null, tablo, sonNumara: true, nasil: `sayfa ${sayac} son sayfa (sayaçla)` };
       }
       const yakin = [...document.querySelectorAll("button,a,[role=button]")].filter(e => !host.contains(e) && !tablo.contains(e) && yakinlik(e, tablo) <= 15)
         .map(kisaTanim).filter((v, i, a) => a.indexOf(v) === i).slice(0, 10);
-      return { yok: `Sonraki sayfa tuşu bulunamadı. Tablonun yakınındaki tuşlar: ${yakin.join(", ") || "yok"}. "Sonraki tuşunu öğret"e basıp Katip'te sonraki sayfa tuşuna bir kez kendiniz basın; panel o tuşu hatırlar.` };
+      return { yok: `Sonraki sayfa tuşu bulunamadı${g ? ` (sayfa numaraları ${g.aralik} görünüyor, açık sayfa anlaşılamadı)` : ""}. Tablonun yakınındaki tuşlar: ${yakin.join(", ") || "yok"}. "Sonraki sayfayı öğret"e basıp Katip'te açık sayfadan sonraki numaraya bir kez kendiniz basın.` };
     }
-    // Öğretme: İlker Katip'te sonraki sayfa tuşuna bir kez kendisi basar; panel yalnız o tıklamanın hangi öğeye olduğunu kaydeder.
-    // Tıklamayı engellemez, değiştirmez; Katip sayfayı kendisi çevirir.
+    // Öğretme: İlker Katip'te bir kez kendisi basar; tıklama engellenmez. Bir sayfa numarasına basıldıysa o numara değil, sayfalama kutusu
+    // öğrenilir (panel her adımda açık sayfanın bir fazlasına basar). Ok ya da "Sonraki" tuşuna basıldıysa o tuş öğrenilir.
     let ogrenDinle = null;
     function sonrakiOgret(durum) {
       if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true);
       ogrenDinle = ev => {
         const h = ev.target; if (!h || host.contains(h) || (ev.composedPath && ev.composedPath().includes(host))) return;
         document.removeEventListener("click", ogrenDinle, true); ogrenDinle = null;
-        const e = tikla(h), cls = [...e.classList].filter(c => !/(active|disabled|focus|hover|selected|highlight|ripple|pressed)/i.test(c)).slice(0, 4);
-        const metin = (e.textContent || "").replace(/\s+/g, " ").trim();
+        const e = tikla(h), metin = metinOf(e);
+        if (SAYI_RE.test(metin) || SAYI_RE.test(metinOf(h))) {
+          const g = numaraGruplari().find(x => x.kap.contains(h));
+          if (!g) return durum("Basılan numara bir sayfalama içinde bulunamadı; öğrenilmedi. Bir daha deneyin.", true);
+          yaz(A_KSONRAKI, { numara: true, kap: kutuIzi(g.kap) });
+          return durum(`Öğrenildi: numaralı sayfalama (${metinOf(g.l[0])}–${metinOf(g.l[g.l.length - 1])}). Panel her adımda açık sayfadan sonraki numaraya basar; belli bir numarayı ezberlemez.`);
+        }
+        const cls = [...e.classList].filter(c => !/(active|disabled|focus|hover|selected|highlight|ripple|pressed)/i.test(c)).slice(0, 4);
         yaz(A_KSONRAKI, { tag: e.tagName.toLowerCase(), cls, aria: e.getAttribute("aria-label") || "", title: e.getAttribute("title") || "", metin: metin.length <= 12 ? metin : "" });
         durum(`Öğrenildi: ${kisaTanim(e)}. Bundan sonra "Tüm sayfaları oku" bu tuşa basar.`);
       };
       document.addEventListener("click", ogrenDinle, true);
-      durum("Katip'te tablonun sonraki sayfa tuşuna bir kez kendiniz basın; panel o tuşu hatırlar.");
+      durum("Katip'te açık sayfadan sonraki numaraya (ya da sonraki oka) bir kez kendiniz basın; panel sayfalamayı öğrenir.");
+    }
+    // ---- Sekmeler (İlker, 11 Aralık 22:33): Güncellenmesi Gereken, Devam Eden ve Onay Bekleyen Sözleşmeler. Panel yalnız bu üç sekme
+    // düğmesine, sayfa numaralarına ve sonraki oka basar. Tüm Sözleşmeler (10.000'den fazla kayıt) hiçbir zaman açılmaz, okunmaz.
+    const SEKMELER = [["devam", /^(isg )?devam eden( sozlesme(ler)?)?$/], ["bekleyen", /^(isg )?onay(da|i)? bekleyen( sozlesme(ler)?)?$/],
+      ["guncel", /^(isg )?guncellenmesi gereken( sozlesme(ler)?)?$/], ["tum", /^tum sozlesme(ler)?$/]];
+    const SEKME_ADI = { devam: "Devam Eden", bekleyen: "Onay Bekleyen", guncel: "Güncellenmesi Gereken", tum: "Tüm Sözleşmeler" };
+    let sonSekme = null;
+    function katipSekmeleri() {
+      const s = {}, tablo = okunanTablo();
+      for (const e of document.querySelectorAll("a,button,[role=tab],li,span,div,label")) {
+        if (host.contains(e) || (tablo && tablo.contains(e)) || e.closest("select,option,td")) continue;
+        const ham = metinOf(e); if (!ham || ham.length > 70) continue;
+        if ([...e.children].some(c => metinOf(c) === ham)) continue;
+        const t = norm(ham).replace(/[\d()[\]:]+/g, " ").replace(/\s+/g, " ").trim();
+        for (const [k, re] of SEKMELER) if (re.test(t) && !s[k] && !gizli(e)) s[k] = e;
+      }
+      return s;
+    }
+    function aktifSekme(s) {
+      s = s || katipSekmeleri(); const l = Object.entries(s);
+      const a = l.filter(([, e]) => aktifIsaret(e, null) || aktifIsaret(tikla(e), null));
+      if (a.length === 1) return a[0][0];
+      return sonSekme && s[sonSekme] ? sonSekme : null;
+    }
+    // İlker sekmeye kendi basınca da hangi sekmede olduğu bilinir (yalnız dinlenir, tıklama değiştirilmez).
+    const sekmeDinle = ev => { const h = ev.target; if (!h || !h.closest || host.contains(h)) return; const s = katipSekmeleri();
+      for (const [k, e] of Object.entries(s)) if (e.contains(h) || tikla(e).contains(h)) { sonSekme = k; break; } };
+    document.addEventListener("click", sekmeDinle, true);
+    const bekleMs = ms => new Promise(r => setTimeout(r, ms));
+    async function sekmeAc(k) {
+      const e = katipSekmeleri()[k]; if (!e) return false;
+      const once = ilkSatir(okunanTablo()); sonSekme = k; tikla(e).click();
+      for (let i = 0; i < 60 && !gezDur; i++) { await bekleMs(250); if (ilkSatir(okunanTablo()) !== once) { await bekleMs(700); return true; } }
+      return false;
     }
     // Katip'in yazdığı toplam kayıt sayısı (ör. "Toplam 812 kayıt", "1-100 / 812"), tablonun yakınında aranır.
     function toplamKayit(tablo) {
@@ -2305,68 +2483,128 @@
     }
     const ilkSatir = t => { const r = t && [...t.rows].find(tr => !tr.querySelector("th")); return r ? r.textContent.replace(/\s+/g, " ").trim() : ""; };
     // Tam okunan sekmeler (bugün): aylık ve personel raporu indirilmeden önce eksik okuma söylenir.
-    const sekmeAdi = { "hizmet|devam": "İSG Hizmet Sözleşmeleri › Devam Eden", "hizmet|bekleyen": "İSG Hizmet Sözleşmeleri › Onayda Bekleyen", "personel|personel": "İSG Personel Sözleşme Süreci", "ozet|ozet": "Personel kalan süre listesi" };
+    const sekmeAdi = { "hizmet|devam": "İSG Hizmet Sözleşmeleri › Devam Eden", "hizmet|bekleyen": "İSG Hizmet Sözleşmeleri › Onayda Bekleyen", "personel|personel": "İSG Personel Sözleşme Süreci", "ozet|ozet": "Personel kalan süre listesi", "hizmet|guncel": "İSG Hizmet Sözleşmeleri › Güncellenmesi Gereken" };
     let gezDur = false, geziyor = false, ktSon = ["", false];
-    async function tumSayfalar(durum) {
-      if (geziyor) return; geziyor = true; gezDur = false;
-      let sayfa = 1, tam = false, nasil = "", sebep = ""; const ozt = { devam: new Set(), bek: new Set(), ps: new Set(), oz: new Set() }, topla = r => { for (const k in ozt) for (const a of r[k] || []) ozt[k].add(a); };
+    // Yarım kalan okuma: Katip sayfayı tümden yenilerse panel kapanır; yer imine yeniden basılınca kaldığı yerden sürer (2 dakika içinde).
+    const A_GEZ = "katipCrm_v1_gez";
+    const gezKaydet = v => { try { v ? sessionStorage.setItem(A_GEZ, JSON.stringify(v)) : sessionStorage.removeItem(A_GEZ); } catch (e) { /* */ } };
+    const gezOku = () => { try { const v = JSON.parse(sessionStorage.getItem(A_GEZ) || "null"); return v && Date.now() - v.t < 120000 ? v : null; } catch (e) { return null; } };
+    const tcsizAnahtar = a => String(a).replace(/\b\d{11}\b/g, "#");
+    // Bir sekmenin (ya da sekmesiz sayfanın) bütün sayfaları. sk: "devam" | "bekleyen" | "guncel" | null.
+    async function sekmeOku(durum, sk, sure) {
+      let sayfa = sure ? sure.sayfa : 1, tam = false, nasil = "", sebep = "";
+      const ozt = { devam: new Set(), bek: new Set(), ps: new Set(), oz: new Set(), gg: new Set() };
+      if (sure) for (const k in ozt) for (const a of sure.ozt[k] || []) ozt[k].add(a);
+      const topla = r => { for (const k in ozt) for (const a of r[k] || []) ozt[k].add(tcsizAnahtar(a)); };
       topla(ktTara());
       const tablo0 = okunanTablo(), tur = tablo0 ? ktTabloTuru(basliklar(tablo0)) : "", toplam = tablo0 ? toplamKayit(tablo0) : null;
+      const g0 = tablo0 ? numaraDurumu(tablo0) : null, basAcik = g0 && g0.ak ? g0.n : null;
+      const ad = sk ? "İSG Hizmet Sözleşmeleri › " + SEKME_ADI[sk] : null;
+      const satirSay = () => tur === "hizmet" ? (sk === "guncel" ? ozt.gg.size : ozt.devam.size + ozt.bek.size) : tur === "personel" ? ozt.ps.size : ozt.oz.size;
+      // Açık sayfa 1 değilse önce 1 numaraya basılır (sayfa numarası; İlker'in izin verdiği tuşlardan). 1 görünmüyorsa uyarılır.
+      let basNot = "";
+      if (!sure && basAcik > 1) {
+        const bir = g0.no(1);
+        if (bir) { durum(`${ad || "Bu sekme"}: ${basAcik}. sayfadan 1. sayfaya dönülüyor…`); const once = ilkSatir(tablo0); tikla(bir).click();
+          let ok = false; for (let i = 0; i < 60 && !gezDur; i++) { await bekleMs(250); const t = okunanTablo(); if (t && ilkSatir(t) !== once) { ok = true; break; } }
+          await bekleMs(400); if (ok) topla(ktTara()); else basNot = `1. sayfaya dönülemedi, ${basAcik}. sayfadan başlandı; önceki sayfalar eksik kalabilir. `; }
+        else basNot = `${basAcik}. sayfadan başlandı (1 numarası görünmüyor); önceki sayfalar okunmadıysa eksik kalır. `;
+      }
       try {
-        while (!gezDur && sayfa < 400) {
-          const s = sonrakiTus();
-          if (s.yok) { if (sayfa > 1 && nasil) { tam = true; sebep = "sonraki sayfa tuşu artık görünmüyor"; } else { durum(s.yok, true); sebep = "yok"; } break; }
+        while (!gezDur && sayfa < 1000) {
+          const s = sonrakiTus(sayfa);
+          if (s.yok) { if (sayfa > 1 && nasil) { tam = true; sebep = "sonraki sayfa tuşu artık görünmüyor"; } else if (toplam != null && satirSay() >= toplam) { tam = true; sebep = "tek sayfa"; } else { durum(s.yok, true); sebep = "yok"; } break; }
           if (s.sonNumara || pasifMi(s.e)) { tam = true; sebep = "son sayfa"; break; }
           if (!nasil) nasil = s.nasil;
-          const once = ilkSatir(s.tablo);
-          durum(`${sayfa}. sayfa okundu, sonrakine geçiliyor (${nasil})… Durdur ile kesebilirsiniz.`);
+          const once = ilkSatir(s.tablo), no = s.acik || sayfa;
+          durum(`${ad ? ad + ": " : ""}${no}. sayfa okundu${toplam ? ` (${satirSay()}/${toplam} satır)` : ""}, sonrakine geçiliyor (${s.nasil})… Durdur ile kesebilirsiniz.`);
+          gezKaydet({ t: Date.now(), sk, sayfa: sayfa + 1, ozt: Object.fromEntries(Object.entries(ozt).map(([k, v]) => [k, [...v]])), kalan: gezKalan });
           s.e.click();
           let degisti = false;
-          for (let i = 0; i < 60 && !gezDur; i++) { await new Promise(r => setTimeout(r, 250)); const t = okunanTablo(); if (t && ilkSatir(t) && ilkSatir(t) !== once) { degisti = true; break; } }
+          for (let i = 0; i < 60 && !gezDur; i++) { await bekleMs(250); const t = okunanTablo(); if (t && ilkSatir(t) && ilkSatir(t) !== once) { degisti = true; break; } }
           if (gezDur) break;
-          await new Promise(r => setTimeout(r, 300));
+          await bekleMs(300);
           if (!degisti) { sebep = "degismedi"; break; }
           sayfa++; topla(ktTara());
         }
       } finally {
-        geziyor = false; topla(ktTara());
-        const sekme = tur === "hizmet" ? (ozt.bek.size > ozt.devam.size ? "bekleyen" : "devam") : tur === "personel" ? "personel" : tur === "ozet" ? "ozet" : "";
-        const satir = tur === "hizmet" ? ozt.devam.size + ozt.bek.size : tur === "personel" ? ozt.ps.size : ozt.oz.size;
-        const eksikToplam = !!(toplam && satir < toplam);
+        topla(ktTara());
+        const sekme = sk ? sk : tur === "hizmet" ? (ozt.bek.size > ozt.devam.size ? "bekleyen" : "devam") : tur === "personel" ? "personel" : tur === "ozet" ? "ozet" : "";
+        const satir = satirSay(), eksikToplam = !!(toplam && satir < toplam);
         if (eksikToplam) tam = false;
+        if (sebep === "degismedi" && toplam && satir >= toplam) tam = true;
         if (tam && sekme && !gezDur) { kt.tam = kt.tam || {}; kt.tam[tur + "|" + sekme] = { gun: ktGun(), t: Date.now(), sayfa, satir, toplam }; yaz(A_KT, kt); }
-        const ad = sekmeAdi[tur + "|" + sekme] || "Bu sayfa";
-        if (sebep === "yok") { /* tuş bulunamadı mesajı kalır */ }
-        else if (gezDur) durum(`Durduruldu: ${ad}, ${sayfa} sayfa, ${satir} satır okundu. Okuma eksik.`, true);
-        else if (eksikToplam) durum(`${ad}: ${sayfa} sayfa, ${satir} satır okundu ama Katip toplam ${toplam} kayıt diyor. Okuma eksik: ilk sayfaya dönüp "Tüm sayfaları oku"ya yeniden basın.`, true);
-        else if (tam) durum(`${ad}: ${sayfa} sayfa, ${satir} satır okundu${toplam ? ` (Katip toplam ${toplam} kayıt diyor)` : ""}. Son sayfaya gelindi.`);
-        else if (sebep === "degismedi") durum(`Sayfa 15 saniyede değişmedi; ${ad} için ${sayfa} sayfada durdu. Okuma eksik olabilir.`, true);
+        const adx = ad || sekmeAdi[tur + "|" + sekme] || "Bu sayfa";
+        let m;
+        if (sebep === "yok") m = null;
+        else if (gezDur) m = `Durduruldu: ${adx}, ${sayfa} sayfa, ${satir} satır okundu. Okuma eksik.`;
+        else if (eksikToplam) m = `${adx}: ${sayfa} sayfa, ${satir} satır okundu ama Katip toplam ${toplam} kayıt diyor. Okuma eksik${sebep === "degismedi" ? " (sayfa 15 saniyede değişmedi)" : ""}.`;
+        else if (tam) m = `${adx}: ${sayfa} sayfa, ${satir} satır okundu${toplam ? ` (Katip toplam ${toplam} kayıt diyor)` : ""}. Tam.`;
+        else if (sebep === "degismedi") m = `${adx}: sayfa 15 saniyede değişmedi, ${sayfa}. sayfada durdu. Okuma eksik olabilir.`;
+        return { m: m && basNot + m, uy: !tam || !!basNot, yok: sebep === "yok" };
+      }
+    }
+    let gezKalan = [];
+    async function tumSayfalar(durum, devam) {
+      if (geziyor) return; geziyor = true; gezDur = false;
+      const sonuc = [];
+      try {
+        const s = katipSekmeleri(), ak = aktifSekme(s);
+        const sira = devam ? devam.kalan : ["devam", "bekleyen", "guncel"].filter(k => s[k]);
+        if (!sira.length && ak === "tum") { durum("Tüm Sözleşmeler sekmesi okunmaz (10.000'den fazla kayıt). Devam Eden, Onay Bekleyen ya da Güncellenmesi Gereken sekmesine geçin.", true); return; }
+        if (!sira.length) { const r = await sekmeOku(durum, null, devam && devam.sk === null ? devam : null); if (r.m) sonuc.push([r.m, r.uy]); else if (r.yok) return; }
+        else for (let i = 0; i < sira.length && !gezDur; i++) {
+          const k = sira[i]; gezKalan = sira.slice(i);
+          const sure = devam && i === 0 && devam.sk === k ? devam : null;
+          if (!sure && aktifSekme() !== k) {
+            durum(`${SEKME_ADI[k]} sekmesi açılıyor…`);
+            gezKaydet({ t: Date.now(), sk: k, sayfa: 1, ozt: {}, kalan: sira.slice(i), yeni: true });
+            if (!(await sekmeAc(k))) { sonuc.push([`${SEKME_ADI[k]}: sekme açılamadı ya da tablo değişmedi; okunmadı.`, true]); continue; }
+          }
+          const r = await sekmeOku(durum, k, sure && !sure.yeni ? sure : null);
+          sonuc.push(r.m ? [r.m, r.uy] : [`${SEKME_ADI[k]}: sonraki sayfa tuşu bulunamadı.`, true]);
+        }
+      } finally {
+        geziyor = false; gezKalan = []; gezKaydet(null);
+        if (sonuc.length) durum(sonuc.map(x => x[0]).join(" · "), sonuc.some(x => x[1]));
         ktCiz();
       }
     }
     // Bugün tam okunmamış sekmeler (sekme anahtarları: "hizmet|devam", "hizmet|bekleyen", "personel|personel").
     const eksikSekmeler = l => l.filter(k => !(kt.tam && kt.tam[k] && kt.tam[k].gun === ktGun())).map(k => sekmeAdi[k]);
     let ayOnay = 0, psOnay = 0;
+    const ktDurum = (m, uy) => { ktSon = [m, uy]; const d = $("ktdurum"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
     function ktCiz() {
       const el = $("kt"); if (!el) return;
       const ps = Object.values(kt.ps), hs = Object.values(kt.hs), sic = Object.values(ktG.s).filter(x => x.c.some(e => e[0] === ktGun())).length;
       const ay = ktGun().slice(0, 7), tm = kt.tam || {};
       const sekmeSatiri = k => { const x = tm[k]; return x && x.gun === ktGun() ? `<span class="ok">tam okundu (${x.sayfa} sayfa, ${x.satir} satır, ${ktSaat(x.t)})</span>` : `<span class="uy">bugün tüm sayfaları okunmadı</span>`; };
       ozet("kt", `${sic} sicil · ${hs.length} hizmet · ${ps.length} personel satırı`);
-      el.innerHTML = `<div class="r">Personel sözleşmeleri: ${ps.length} satır, ${ps.filter(x => x.durum === "devam").length} devam eden${kt.t.ps ? " · " + ktSaat(kt.t.ps) : ""}</div>
-        <div class="r">Hizmet sözleşmeleri: ${hs.length} satır (${hs.filter(x => x.dur === "devam").length} devam, ${hs.filter(x => x.dur !== "devam").length} onayda bekleyen)${kt.t.hs ? " · " + ktSaat(kt.t.hs) : ""}</div>
-        <div class="r">Çalışan sayısı: bugün ${sic} sicil${Object.keys(kt.oz).length ? ` · Kalan süre listesi: ${Object.keys(kt.oz).length} kişi` : ""}</div>
-        <div class="r">Devam Eden: ${sekmeSatiri("hizmet|devam")}</div>
-        <div class="r">Onayda Bekleyen: ${sekmeSatiri("hizmet|bekleyen")}</div>
-        <div class="r">Personel Sözleşme Süreci: ${sekmeSatiri("personel|personel")}</div>
-        <div class="not">Her sekmede (İSG Hizmet Sözleşmeleri › Devam Eden, › Onayda Bekleyen ve İSG Personel Sözleşme Süreci) "Tüm sayfaları oku"ya basın. Panel yalnız "sonraki sayfa" tuşuna basar, son sayfada durur; aynı satırı iki kez saymaz.</div>
-        <button class="d" data-k="ktgez">Tüm sayfaları oku</button><button class="d" data-k="ktdur">Durdur</button><button class="d" data-k="ktogret" title="Katip'te sonraki sayfa tuşuna bir kez siz basınca panel o tuşu hatırlar">Sonraki tuşunu öğret</button>
-        <button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>
-        <div class="r"><input type="month" data-k="ktay" value="${ay}"> <button class="d" data-k="ktayb">Aylık çalışan sayısını indir</button></div>
-        <button class="d" data-k="ktsil">Okunan satırları temizle</button><div class="not" data-k="ktdurum"></div>`;
-      const durum = (m, uy) => { ktSon = [m, uy]; const d = $("ktdurum"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+      // Menüden açılan iş (İlker, 11 Aralık 22:39: CRM'de ve Katip'te aynı tek menü): okuma, personel raporu, aylık sayım ya da ayarlar.
+      const L = {
+        ps: `<div class="r">Personel sözleşmeleri: ${ps.length} satır, ${ps.filter(x => x.durum === "devam").length} devam eden${kt.t.ps ? " · " + ktSaat(kt.t.ps) : ""}</div>`,
+        hs: `<div class="r">Hizmet sözleşmeleri: ${hs.length} satır (${hs.filter(x => x.dur === "devam").length} devam, ${hs.filter(x => x.dur !== "devam").length} onayda bekleyen)${kt.t.hs ? " · " + ktSaat(kt.t.hs) : ""}</div>`,
+        cal: `<div class="r">Çalışan sayısı: bugün ${sic} sicil${Object.keys(kt.oz).length ? ` · Kalan süre listesi: ${Object.keys(kt.oz).length} kişi` : ""}</div>`,
+        dv: `<div class="r">Devam Eden: ${sekmeSatiri("hizmet|devam")}</div>`,
+        bk: `<div class="r">Onay Bekleyen: ${sekmeSatiri("hizmet|bekleyen")}</div>`,
+        gg: `<div class="r">Güncellenmesi Gereken: ${sekmeSatiri("hizmet|guncel")} <span class="n">(aylık sayıma katılmıyor)</span></div>`,
+        pss: `<div class="r">Personel Sözleşme Süreci: ${sekmeSatiri("personel|personel")}</div>`,
+        gez: `<button class="d" data-k="ktgez">Tüm sayfaları oku</button><button class="d" data-k="ktdur">Durdur</button>`,
+        dr: `<div class="not" data-k="ktdurum"></div>`,
+        hzNot: `<div class="not">İSG Hizmet Sözleşmeleri sayfasında "Tüm sayfaları oku"ya basın: panel Devam Eden, Onay Bekleyen ve Güncellenmesi Gereken sekmelerini sırayla kendisi açar, her birinde açık sayfadan sonraki numaraya basarak son sayfaya kadar okur. Tüm Sözleşmeler okunmaz. Panel bunlar dışında hiçbir tuşa basmaz; aynı satırı iki kez saymaz.</div>`
+      };
+      el.innerHTML = ktMod === "pers" ? `<div class="not">Önce İSG Personel Sözleşme Süreci sayfasında "Tüm sayfaları oku"ya basın; hizmet sözleşmeleri de okunduysa devam eden ve onayda bekleyen süreler düşülür. T.C. kimlik no raporda yalnız maskeli görünür (123******90).</div>`
+          + L.ps + L.pss + L.hs + L.dv + L.bk + L.gez + `<button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>` + L.dr
+        : ktMod === "ay" ? L.hzNot + L.cal + L.dv + L.bk + L.gg + L.gez + `<div class="r"><input type="month" data-k="ktay" value="${ay}"> <button class="d" data-k="ktayb">Aylık çalışan sayısını indir</button></div>` + L.dr
+        : ktMod === "ayar" ? `<div class="not">Bölge ve CRM görev saati ayarları CRM'deki panelde, aynı menüde.</div>
+          <div class="r">Sayfa geçme: panel açık sayfadan sonraki numaraya kendisi basar. Bulamazsa "Sonraki sayfayı öğret"e basıp Katip'te açık sayfadan sonraki numaraya bir kez kendiniz basın.</div>
+          <button class="d" data-k="ktogret" title="Katip'te açık sayfadan sonraki numaraya bir kez siz basınca panel sayfalamayı öğrenir">Sonraki sayfayı öğret</button><button class="d" data-k="ktogsil" title="Öğretilen sayfalama kaydını siler">Öğretileni sil</button>
+          <button class="d" data-k="ktsil">Okunan satırları temizle</button>` + L.dr
+        : L.hzNot + L.ps + L.hs + L.cal + L.dv + L.bk + L.gg + L.pss + `<div class="not">İSG Personel Sözleşme Süreci sayfasında da aynı tuşa basın.</div>` + L.gez + L.dr;
+      const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
+      const durum = ktDurum;
       if (ktSon[0]) durum(ktSon[0], ktSon[1]);
-      $("ktpers").onclick = async () => {
+      on("ktpers", async () => {
         const k = ktKisiler();
         if (!k.kisiler.length) return durum("Önce Katip › İSG Personel Sözleşme Süreci sayfasını açın; devam eden sözleşmeler okununca rapor hazır olur.", true);
         const eks = Object.keys(kt.oz).length ? [] : eksikSekmeler(["personel|personel", "hizmet|devam", "hizmet|bekleyen"]);
@@ -2376,13 +2614,12 @@
           durum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook();
           const notlar = [`Kaynak: ${k.kaynak}, ${ktSaat(Date.now())}. Bloke süre bu sayfalarda yok, 0 alındı.`];
           if (!hs.length) notlar.push("Hizmet sözleşmeleri okunmadı: devam eden ve onayda bekleyen süreler 0 görünür.");
-          if (![...tcBellek.keys()].length) notlar.push("T.C. kolonu boş: T.C. saklanmaz, bu oturumda personel sayfası yeniden okununca dolar.");
           pkExcelYaz(wb, k.kisiler, hs, { not: notlar.join(" ") });
           await ktIndir(`personel-kalan-dk-raporu_${ktGun()}.xlsx`, wb);
           durum(`İndi: ${k.kisiler.length} kişi.${k.esl.length ? ` ${k.esl.length} kişinin hizmet sözleşmesi personel listesinde bulunamadı.` : ""}${k.bek ? ` ${k.bek} bekleyen sözleşmenin kimin onayında olduğu okunamadı, işyeri onayında sayıldı.` : ""}`);
         } catch (e) { durum(e.message, true); }
-      };
-      $("ktayb").onclick = async () => {
+      });
+      on("ktayb", async () => {
         const a = $("ktay").value || ay, rows = aylikSayfa(ktG, a);
         if (rows.length <= 3) return durum("Bu ay için çalışan sayısı okunmadı. İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden sayfalarını açın.", true);
         const eks = a === ay ? eksikSekmeler(["hizmet|devam", "hizmet|bekleyen"]) : [];
@@ -2393,16 +2630,239 @@
           rows.forEach(r => ws.addRow(r)); ws.getRow(1).font = { bold: true }; ws.getColumn(2).width = 40;
           await ktIndir(`Calisan_Sayisi_${a}.xlsx`, wb); durum(`İndi: ${rows.length - 3} sicil${eks.length ? " (okuma eksikti)" : ""}.`, !!eks.length);
         } catch (e) { durum(e.message, true); }
+      });
+      on("ktgez", () => tumSayfalar(durum));
+      on("ktdur", () => { gezDur = true; });
+      on("ktogret", () => sonrakiOgret(durum));
+      on("ktogsil", () => { yaz(A_KSONRAKI, null); durum("Öğretilen sayfalama kaydı silindi. Panel açık sayfadan sonraki numarayı kendisi bulur."); });
+      on("ktsil", () => { kt = { ps: {}, hs: {}, oz: {}, t: {}, tam: {} }; tcBellek.clear(); yaz(A_KT, kt); ktSon = ["", false]; ktCiz(); canliCoklu(); });
+    }
+    // ---------- Çoklu atama yap (İlker, 11 Aralık 22:41–23:03; örnek: Katip Otomasyonu'nun Çoklu Atama ekranı) ----------
+    // Firma kartında her gerekli görev için kişi seçilir, "Atama planına ekle" ile plana sabitlenir (bu tarayıcıda saklanır, sayfa
+    // değişse de durur). "Atamaları gerçekleştir" önce planın tam listesini gösterir. Katip'e gönderme adımı Katip'in kendi atama ekranı
+    // incelenince eklenecek; o zamana kadar panel Katip'te hiçbir atama tuşuna basmaz. Planda T.C. tutulmaz.
+    const A_PLAN = "katipCrm_v1_atamaPlan", A_PLANF = "katipCrm_v1_atamaFirma";
+    let plan = oku(A_PLAN) || [], planF = oku(A_PLANF) || [], planOnay = false, planMesaj = ["", false];
+    const ROL_KISA = { igu: "İGU", ih: "İH", dsp: "DSP" }, ROL_RENK = { igu: "#3B9B5A", ih: "#3B7BD9", dsp: "#E0B53A" };
+    const SINIF_UYGUN = { cok: ["A"], tehlikeli: ["A", "B"], az: ["A", "B", "C"] };
+    // Çoklu atama kartındaki renkler (İlker, 11 Aralık 23:11): sözleşmesi onaylanmış (devam eden) atama yeşil; işveren onayında
+    // bekleyen turuncu; uzman/hekim onayı bekleyen kırmızımsı; durumu okunamayan sarı.
+    const DUR_AD = { devam: "Devam eden sözleşme (onaylandı)", isvBek: "işveren onayı bekleniyor", isgBek: "atandı, uzman/hekim onayı bekleniyor", bek: "onay bekliyor" };
+    const DUR_STIL = { devam: "background:#DDF3E3;color:#1E6B38;border-radius:6px;padding:0 4px", isvBek: "background:#FDE3CF;color:#9A4A0B;border-radius:6px;padding:0 4px",
+      isgBek: "background:#FBD9D9;color:#9B1C1C;border-radius:6px;padding:0 4px", bek: "background:#FFF3D6;border-radius:6px;padding:0 4px" };
+    const planKaydet = () => { yaz(A_PLAN, plan); yaz(A_PLANF, planF); };
+    const sicilleriAyikla = t => String(t || "").split(/[\n\r,;\t]+/).map(x => x.replace(/\D/g, "")).filter(Boolean);
+    function firmaBilgi(sicil) {
+      const at = veri && Array.isArray(veri.atama) ? veri.atama.find(x => x.sicil === sicil) : null;
+      const g = ktG.s[sicil], hs = Object.values(kt.hs).filter(x => x.sicil === sicil);
+      const calisan = g && g.c.length ? g.c[g.c.length - 1][1] : at && at.calisan != null ? at.calisan : null;
+      const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || "";
+      const rol = {};
+      for (const r of ["igu", "ih", "dsp"]) {
+        const a = tehlike && calisan != null ? asgariGorev(r, tehlike, calisan) : null;
+        const mevcut = []; for (const x of hs.filter(y => y.rol === r)) if (!mevcut.some(m => ayniKisi(m.kisi, x.kisi))) mevcut.push(x);
+        const dspDurum = r !== "dsp" ? "" : a ? (a.gerekmez ? "gerekmez" : "gerekli") : at && at.roller.includes("dsp") ? "gerekli" : "bilinmiyor";
+        rol[r] = { dk: a ? (a.gerekmez ? 0 : a.dk) : null, tam: a ? a.tam : 0, dspDurum, mevcut,
+          crmBeklemez: !!at && !at.roller.includes(r), crmKisi: at && at.crmKisi ? at.crmKisi[r] || "" : "" };
+      }
+      return { sicil, firma: (g && g.a) || (at && at.firma) || "", calisan, tehlike, rol, crm: at, okundu: !!(g || hs.length) };
+    }
+    function adaylar(r, tehlike, kisiler) {
+      return kisiler.filter(p => p.rol === r).map(p => {
+        const kalan = p.katipKalan != null ? p.katipKalan : (p.toplam || 0) - (p.devam || 0) - (p.bloke || 0);
+        const planDk = plan.filter(x => x.rol === r && ayniKisi(x.kisi, p.ad)).reduce((t, x) => t + (x.dk || 0), 0);
+        return { ad: p.ad, sinif: p.sinif || "", oner: kalan - (p.isgBek || 0) - (p.isvBek || 0) - planDk,
+          uygun: r !== "igu" || !tehlike || !p.sinif || SINIF_UYGUN[tehlike].includes(p.sinif) };
+      }).sort((a, b) => b.oner - a.oner);
+    }
+    const firmaMetni = f => [`Firma: ${f.firma || "ünvan okunmadı"}`, `Sicil no: ${f.sicil}`,
+      `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}`,
+      ...["igu", "ih", "dsp"].map(r => { const x = f.rol[r];
+        if (r === "dsp" && x.dspDurum === "gerekmez" && !x.mevcut.length) return "DSP: gerekli değil";
+        return `${ROL_KISA[r]}: ${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"}${x.tam ? ` + ${x.tam} tam zamanlı` : ""} · ${x.mevcut.length ? "Atanan: " + x.mevcut.map(m => `${m.kisi} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ") : "atama yok"}`; })].join("\n");
+    const planDurum = (m, uy) => { planMesaj = [m, !!uy]; const d = $("pmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    function planCiz() {
+      const el = $("plan"); if (!el) return;
+      ozet("plan", plan.length ? `· planda ${plan.length} atama` : planF.length ? `· ${planF.length} firma listede` : "");
+      if (acikIs !== "plan") return;
+      const kisiler = ktKisiler().kisiler, atN = veri && Array.isArray(veri.atama) ? veri.atama.length : 0;
+      const firmalar = planF.map(firmaBilgi);
+      const gruplar = []; for (const x of plan) { let g = gruplar.find(y => y.sicil === x.sicil); if (!g) gruplar.push(g = { sicil: x.sicil, firma: x.firma, l: [] }); g.l.push(x); }
+      const planKutu = !plan.length ? "" : `<div class="pl"><b>ATAMA PLANI</b>
+        ${gruplar.map(g => `<div class="fk"><div class="f">${esc(g.firma || "ünvan okunmadı")}</div><div class="n">${esc(g.sicil)}</div>
+          ${g.l.map(x => `<div class="r"><b>${ROL_KISA[x.rol]}:</b> ${esc(x.kisi)} <span class="n">(${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"})</span> <button class="d kir" data-pkal="${esc(x.sicil + "|" + x.rol)}">Plandan kaldır</button></div>`).join("")}</div>`).join("")}
+        <div class="r ok"><b>Toplam: ${plan.length} atama planlandı</b></div>
+        <button class="d ana" data-k="pgercek">Atamaları gerçekleştir</button><button class="d" data-k="prapor">Plan raporunu indir</button><button class="d kir" data-k="ptemiz">Planı temizle</button>
+        ${planOnay ? `<div class="fk"><div class="f">Katip'e gidecek atamalar (${plan.length})</div>
+          <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Görev</th><th>Ad soyad</th><th>dk</th></tr>
+          ${plan.map(x => `<tr><td>${esc(x.firma)}</td><td class="n">${esc(x.sicil)}</td><td>${ROL_KISA[x.rol]}</td><td>${esc(x.kisi)}</td><td>${x.dk == null ? "?" : x.dk}</td></tr>`).join("")}</table>
+          <div class="not uy">Katip'e gönderme adımı henüz hazır değil: Katip'in kendi atama ekranı inceleniyor. Hazır olunca "Atamaları gerçekleştir"e bastığınızda panel bu listedeki atamaları Katip'te sırayla kendisi yapacak, her birinin sonucunu (yapıldı / hata) yazacak, hata olursa durup soracak. Şimdilik Katip'e hiçbir şey gitmedi; plan saklı kalır.</div>
+          <button class="d" data-k="ponaykapat">Listeyi kapat</button></div>` : ""}</div>`;
+      const rolKutu = (f, r, ad) => {
+        const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), bas = `<b>${ROL_KISA[r]} ataması:</b>`;
+        // Renkler DUR_STIL'de (İlker, 11 Aralık 23:11): onaylanmış atama yeşil kutu, onay bekleyen turuncu kutu.
+        if (x.mevcut.length) return `<div class="rk ${x.mevcut.every(m => m.dur === "devam") ? "var" : "bkl"}">${bas} ${x.mevcut.every(m => m.dur === "devam") ? "✅" : "⏳"} ${x.mevcut.map(m => `<b>${esc(m.kisi)}</b> <span class="n" style="${DUR_STIL[m.dur] || DUR_STIL.bek}">${DUR_AD[m.dur] || DUR_AD.bek}</span>`).join(", ")}<div class="not">Bu görevde zaten atama var.</div></div>`;
+        if (r === "dsp" && x.dspDurum !== "gerekli" && !p) return `<div class="rk yok">${bas} ${x.dspDurum === "gerekmez" ? "DSP ataması gerekli değil (yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir)." : "Tehlike sınıfı ya da çalışan sayısı bilinmiyor; DSP gerekip gerekmediği hesaplanamadı."}</div>`;
+        if (x.crmBeklemez && !p) return `<div class="rk yok">${bas} CRM'e göre bu görevde atama beklenmiyor (hizmet alınmıyor ya da gerekmez).</div>`;
+        if (p) return `<div class="rk">${bas}<select disabled><option>${esc(p.kisi)} (Atama planında)</option></select><button class="d kir" data-pkal="${esc(f.sicil + "|" + r)}">Plandan kaldır</button></div>`;
+        const l = ad[r] || (ad[r] = adaylar(r, f.tehlike, kisiler)), uy = l.filter(y => y.uygun), disi = l.length - uy.length;
+        const secili = x.crmKisi ? (uy.find(y => ayniKisi(y.ad, x.crmKisi)) || {}).ad || "" : "";
+        const op = uy.map(y => `<option value="${esc(y.ad)}" ${y.ad === secili ? "selected" : ""}>${esc(y.ad)} (${y.sinif ? y.sinif + " sınıf, " : ""}${y.oner} dk önerilen)</option>`).join("")
+          + (x.crmKisi && !secili && !l.some(y => ayniKisi(y.ad, x.crmKisi)) ? `<option value="${esc(x.crmKisi)}">${esc(x.crmKisi)} (CRM'de yazan; Katip personel listesinde bulunamadı)</option>` : "");
+        return `<div class="rk">${bas}<select data-psec="${esc(f.sicil + "|" + r)}"><option value="">Seçiniz</option>${op}</select>
+          <button class="d" data-pekle="${esc(f.sicil + "|" + r)}" ${secili ? "" : "disabled"}>Atama planına ekle</button>
+          ${!l.length ? `<div class="not">Personel listesi okunmadı: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okuyun.</div>` : ""}
+          ${disi ? `<div class="not">${disi} kişi bu tehlike sınıfına uygun belge sınıfında olmadığı için listede yok.</div>` : ""}
+          ${x.crmKisi ? `<div class="not">CRM'de yazan: ${esc(x.crmKisi)}</div>` : ""}</div>`;
       };
-      $("ktgez").onclick = () => tumSayfalar(durum);
-      $("ktdur").onclick = () => { gezDur = true; };
-      $("ktogret").onclick = () => sonrakiOgret(durum);
-      $("ktsil").onclick = () => { kt = { ps: {}, hs: {}, oz: {}, t: {}, tam: {} }; tcBellek.clear(); yaz(A_KT, kt); ktSon = ["", false]; ktCiz(); canliCoklu(); };
+      const ad = {};
+      el.innerHTML = `<div class="not">Sicil numaralarını yapıştırın ya da CRM'deki atanacakları ekleyin. Her firmanın altında görev başına kişi seçip "Atama planına ekle"ye basın; plan saklı kalır. En sonda "Atamaları gerçekleştir" tam listeyi gösterir.</div>
+        <textarea data-k="psicil" placeholder="Sicil numaraları (her satıra bir tane)"></textarea>
+        <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
+        ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
+        <div class="not" data-k="pmesaj"></div>
+        ${planKutu}
+        <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
+        ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
+          ${f.sicil.length !== 26 ? `<div class="not uy">Sicil 26 hane olmalı, bu ${f.sicil.length} hane: eksik ya da fazla yazılmış olabilir (tekrar eden ya da atlanan bir parça).</div>` : ""}
+          <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
+          <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
+          <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
+          ${!f.okundu && !f.crm ? `<div class="not uy">Bu sicil okunan Katip sayfalarında ve CRM listesinde yok: çalışan sayısı ve tehlike sınıfı bilinmiyor. Menüdeki 5. satırla Katip'i okuyun ya da CRM listesini yükleyin.</div>` : ""}
+          ${["igu", "ih", "dsp"].map(r => rolKutu(f, r, ad)).join("")}</div>`).join("") || '<div class="not">Liste boş.</div>'}`;
+      if (planMesaj[0]) planDurum(planMesaj[0], planMesaj[1]);
+      const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
+      const ekleF = l => { let n = 0; for (const s of l) if (!planF.includes(s)) { planF.push(s); n++; } planKaydet(); return n; };
+      on("psekle", () => { const l = sicilleriAyikla($("psicil").value); if (!l.length) return planDurum("Sicil numarası bulunamadı.", true);
+        const n = ekleF(l); planDurum(`${n} sicil eklendi${l.length - n ? `, ${l.length - n} tanesi zaten listedeydi` : ""}.`); planCiz(); });
+      on("pcrm", () => { const n = ekleF(veri.atama.map(x => x.sicil).filter(Boolean)); planDurum(`CRM'deki atanacaklardan ${n} firma eklendi.`); planCiz(); });
+      on("plistesil", () => { planF = planF.filter(s => plan.some(x => x.sicil === s)); planKaydet(); planDurum(planF.length ? "Planda olmayan firmalar listeden çıkarıldı." : "Liste boşaltıldı."); planCiz(); });
+      on("pgercek", () => { planOnay = true; planCiz(); });
+      on("ponaykapat", () => { planOnay = false; planCiz(); });
+      on("ptemiz", () => { plan = []; planOnay = false; planKaydet(); planDurum("Plan temizlendi."); planCiz(); });
+      on("prapor", async () => {
+        try { planDurum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook(), ws = wb.addWorksheet("Atama Planı");
+          ws.addRow(["Firma", "Sicil no", "Görev", "Ad soyad", "Süre (dk)", "CRM müşteri adı", "CRM proje no"]); ws.getRow(1).font = { bold: true };
+          for (const x of plan) { const at = veri && Array.isArray(veri.atama) ? veri.atama.find(y => y.sicil === x.sicil) : null;
+            ws.addRow([x.firma, x.sicil, ROL_KISA[x.rol], x.kisi, x.dk == null ? "" : x.dk, at ? at.musteri : "", at ? at.projeNo : ""]); }
+          [50, 30, 8, 28, 10, 40, 14].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+          await ktIndir(`Atama_Plani_${ktGun()}.xlsx`, wb); planDurum(`İndi: ${plan.length} atama.`);
+        } catch (e) { planDurum(e.message, true); } });
+      el.querySelectorAll("[data-psec]").forEach(s => s.onchange = () => { const b = el.querySelector(`[data-pekle="${s.getAttribute("data-psec")}"]`); if (b) b.disabled = !s.value; });
+      el.querySelectorAll("[data-pekle]").forEach(b => b.onclick = () => {
+        const [sicil, r] = b.getAttribute("data-pekle").split("|"), s = el.querySelector(`[data-psec="${sicil}|${r}"]`); if (!s || !s.value) return;
+        const f = firmaBilgi(sicil); plan = plan.filter(x => !(x.sicil === sicil && x.rol === r));
+        plan.push({ sicil, firma: f.firma, rol: r, kisi: s.value, dk: f.rol[r].dk, t: Date.now() }); planKaydet(); planDurum(""); planCiz(); });
+      el.querySelectorAll("[data-pkal]").forEach(b => b.onclick = () => { const [sicil, r] = b.getAttribute("data-pkal").split("|");
+        plan = plan.filter(x => !(x.sicil === sicil && x.rol === r)); planKaydet(); planCiz(); });
+      el.querySelectorAll("[data-pcik]").forEach(b => b.onclick = () => { const s = b.getAttribute("data-pcik");
+        const p = plan.filter(x => x.sicil === s).length; planF = planF.filter(x => x !== s); plan = plan.filter(x => x.sicil !== s); planKaydet();
+        planDurum(p ? `Firma listeden ve plandan (${p} atama) çıkarıldı.` : "Firma listeden çıkarıldı."); planCiz(); });
+      el.querySelectorAll("[data-pkop]").forEach(b => b.onclick = async () => { const t = firmaMetni(firmaBilgi(b.getAttribute("data-pkop")));
+        try { await navigator.clipboard.writeText(t); b.textContent = "Kopyalandı"; } catch (e) { b.textContent = "Kopyalanamadı"; planDurum(t); }
+        setTimeout(() => { b.textContent = "Bilgileri kopyala"; }, 1500); });
+    }
+
+    // ---------- Çoklu hizmet sözleşmesi (İlker, 11 Aralık 23:07–23:09; Katip Otomasyonu'ndaki "Çoklu Sözleşme İndir" gibi) ----------
+    // Okunan Devam Eden sözleşmeler (işverence onaylanmış) firma firma listelenir; firma adı, sicil no ya da NACE koduyla, birkaç harf
+    // yazınca benzerleri alt alta çıkacak şekilde aranır. Seçilenler yeşil kutuda firma altında toplanır, bu tarayıcıda saklı kalır.
+    // İnen her dosyanın adı "Firma adı - İGU" (İH, DSP) olur. Katip'ten indirme adımı Katip'in indirme yolu görülene kadar yazılmadı;
+    // şimdilik seçili liste Excel'e alınabilir. T.C. okunmaz, saklanmaz.
+    const A_SOZ = "katipCrm_v1_sozSecili";
+    let sozSec = oku(A_SOZ) || [], sozAra = "", sozGoster = 40, sozMesaj = ["", false];
+    const sozKaydet = () => yaz(A_SOZ, sozSec);
+    const sozDosyaAdi = (firma, rol) => `${String(firma || "Firma").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 150)} - ${ROL_KISA[rol] || "Sözleşme"}`;
+    function sozFirmalar() {
+      const m = new Map();
+      for (const x of Object.values(kt.hs || {})) {
+        if (x.dur !== "devam" || !x.sicil || !x.kisi) continue;
+        let f = m.get(x.sicil);
+        if (!f) { const g = ktG.s[x.sicil]; m.set(x.sicil, f = { sicil: x.sicil, firma: (g && g.a) || "", calisan: g && g.c.length ? g.c[g.c.length - 1][1] : null, teh: "", nace: "", l: [] }); }
+        if (!f.teh && x.teh) f.teh = x.teh; if (!f.nace && x.nace) f.nace = x.nace;
+        const a = pkAnahtar(x); if (!f.l.some(y => y.a === a)) f.l.push({ a, rol: x.rol, kisi: x.kisi, bas: x.bas || "", id: x.id || "" });
+      }
+      const SIRA = { igu: 0, ih: 1, dsp: 2 };
+      const l = [...m.values()]; l.forEach(f => f.l.sort((a, b) => (SIRA[a.rol] ?? 3) - (SIRA[b.rol] ?? 3)));
+      return l.sort((a, b) => (a.firma || "~").localeCompare(b.firma || "~", "tr"));
+    }
+    // Arama: büyük/küçük harf ve Türkçe harf farkı gözetilmez. Yazılan her kelime firma adında, sicil no'da ya da NACE kodunda geçmeli;
+    // rakamlar boşluk ve noktasız da eşleşir. Firma adı yazılanla başlayanlar üstte.
+    function sozSuz(l, q) {
+      const k = norm(q).split(/\s+/).filter(Boolean); if (!k.length) return l;
+      const r = l.filter(f => { const t = norm(f.firma), d = (f.sicil + " " + f.nace).replace(/\D/g, " ") + " " + f.nace.replace(/\D/g, "");
+        return k.every(w => t.includes(w) || (/\d/.test(w) && (f.sicil.includes(w.replace(/\D/g, "")) || d.includes(w.replace(/\D/g, ""))))); });
+      const bas = norm(q); return r.sort((a, b) => (norm(b.firma).startsWith(bas) ? 1 : 0) - (norm(a.firma).startsWith(bas) ? 1 : 0));
+    }
+    const sozDurum = (m, uy) => { sozMesaj = [m, !!uy]; const d = $("szmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    function sozCiz() {
+      const el = $("soz"); if (!el) return;
+      const tum = sozFirmalar(), var_ = new Set(tum.flatMap(f => f.l.map(x => x.a)));
+      sozSec = sozSec.filter(a => var_.has(a));
+      ozet("soz", sozSec.length ? `· ${sozSec.length} seçili` : tum.length ? `· ${tum.length} firma` : "");
+      if (acikIs !== "soz") return;
+      el.innerHTML = `<div class="not">Firma adının birkaç harfini, sicil no'yu ya da NACE kodunu yazın; benzerleri alt alta çıkar. Sözleşmeleri seçin, seçilenler yeşil kutuda toplanır. İnen her dosyanın adı "Firma adı - İGU" (İH, DSP) olur.</div>
+        <input data-k="szara" placeholder="Şirket adı, SGK sicil no veya NACE kodu ile ara..." value="${esc(sozAra)}">
+        <button class="d" data-k="sztemizle">Temizle</button><button class="d ana" data-k="sztumu">Tüm firmalara ait sözleşmeleri seç</button>
+        <div class="not" data-k="szsay"></div><div class="not" data-k="szmesaj"></div>
+        <div data-k="szsecili"></div><div data-k="szliste"></div>
+        <div class="szyuz"><button class="d ana" data-k="szgor">Seçilenleri görüntüle (${sozSec.length})</button></div>`;
+      const ara = $("szara"); let z = null;
+      ara.oninput = () => { clearTimeout(z); z = setTimeout(() => { sozAra = ara.value; sozGoster = 40; sozListe(); }, 150); };
+      $("sztemizle").onclick = () => { sozAra = ""; ara.value = ""; sozGoster = 40; sozListe(); ara.focus(); };
+      $("sztumu").onclick = () => { const l = sozSuz(sozFirmalar(), sozAra); let n = 0;
+        for (const f of l) for (const x of f.l) if (!sozSec.includes(x.a)) { sozSec.push(x.a); n++; }
+        sozKaydet(); sozDurum(`${n} sözleşme seçildi${sozAra.trim() ? ` (aramaya uyan ${l.length} firma)` : ""}.`); sozListe(); };
+      $("szgor").onclick = () => { const k = $("szsecili"); if (k && k.scrollIntoView) k.scrollIntoView({ block: "start" }); };
+      if (sozMesaj[0]) sozDurum(sozMesaj[0], sozMesaj[1]);
+      sozListe();
+    }
+    function sozListe() {
+      const el = $("soz"); if (!el || acikIs !== "soz" || !$("szliste")) return;
+      const tum = sozFirmalar(), l = sozSuz(tum, sozAra), sec = new Set(sozSec);
+      const say = $("szsay"); if (say) say.textContent = tum.length ? `Toplam ${tum.length} şirket, ${l.length} tanesi gösteriliyor${l.length > sozGoster ? ` (ilk ${sozGoster})` : ""}.` : "";
+      $("sztumu").textContent = sozAra.trim() ? `Gösterilen ${l.length} firmanın sözleşmelerini seç` : "Tüm firmalara ait sözleşmeleri seç";
+      $("szgor").textContent = `Seçilenleri görüntüle (${sozSec.length})`;
+      ozet("soz", sozSec.length ? `· ${sozSec.length} seçili` : tum.length ? `· ${tum.length} firma` : "");
+      // Seçili sözleşmeler kutusu
+      const secF = tum.map(f => ({ f, l: f.l.filter(x => sec.has(x.a)) })).filter(g => g.l.length);
+      $("szsecili").innerHTML = !sozSec.length ? "" : `<div class="szk"><div class="f">✔ Seçili sözleşmeler (${sozSec.length})</div>
+        <button class="d kir" data-k="szhepsi">Tümünü temizle</button>
+        ${secF.map(g => `<div class="fk"><div class="f">${esc(g.f.firma || "Ünvan okunmadı")}</div>
+          ${g.l.map(x => `<div class="r">${ROL_KISA[x.rol] || "?"} - ${esc(x.kisi)} <button class="d kir" data-szcik="${esc(x.a)}" title="Seçimden çıkar">✕</button></div>`).join("")}</div>`).join("")}
+        <button class="d ana" data-k="szindir">Seçili sözleşmeleri indir</button><button class="d" data-k="szexcel">Seçili listeyi Excel'e indir</button></div>`;
+      // Firma kartları
+      const tumSay = tum.length;
+      $("szliste").innerHTML = !tumSay ? `<div class="not">Okunmuş devam eden sözleşme yok. Katip › İSG Hizmet Sözleşmeleri'ni açıp menüdeki 5. satırla (Katip'i oku) Devam Eden sekmesini okuyun; firmalar burada listelenir. Onay bekleyen sözleşmeler bu listede yer almaz.</div>`
+        : !l.length ? `<div class="not">Aramaya uyan firma yok.</div>`
+        : l.slice(0, sozGoster).map((f, i) => { const hepsi = f.l.every(x => sec.has(x.a));
+          return `<div class="fk"><div class="f"><span class="n">[${i + 1}/${l.length}]</span> ${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
+          <div class="r">NACE kodu: ${esc(f.nace || "okunmadı")} | Tehlike sınıfı: ${TEHLIKE_AD[f.teh] || "bilinmiyor"} | Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan}</div>
+          <label class="r"><input type="checkbox" data-szfirma="${esc(f.sicil)}" ${hepsi ? "checked" : ""}> Tümünü seç</label>
+          ${f.l.map(x => `<label class="r" style="margin-left:14px"><input type="checkbox" data-szsec="${esc(x.a)}" ${sec.has(x.a) ? "checked" : ""}> <span class="dk" style="border-left-color:${ROL_RENK[x.rol] || "#999"}">${ROL_KISA[x.rol] || "?"}</span> ${esc(x.kisi)}${x.bas ? `<br><span class="not">Sözleşme başlangıç tarihi: ${esc(x.bas)}</span>` : ""}</label>`).join("")}</div>`; }).join("")
+          + (l.length > sozGoster ? `<button class="d" data-k="szdaha">Daha fazla göster (${l.length - sozGoster} firma daha)</button>` : "");
+      const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
+      on("szdaha", () => { sozGoster += 40; sozListe(); });
+      on("szhepsi", () => { sozSec = []; sozKaydet(); sozDurum("Seçimler temizlendi."); sozListe(); });
+      on("szindir", () => sozDurum(`Katip'ten indirme adımı henüz hazır değil: Katip'te bir sözleşmenin nasıl indirildiği (satırdaki tuş) inceleniyor. Hazır olunca seçili ${sozSec.length} sözleşme "Firma adı - İGU" gibi adlarla inecek. Şimdilik seçili listeyi Excel'e indirebilirsiniz.`, true));
+      on("szexcel", async () => {
+        try { sozDurum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook(), ws = wb.addWorksheet("Seçili Sözleşmeler");
+          ws.addRow(["Firma", "Sicil no", "NACE kodu", "Görev", "Ad soyad", "Sözleşme başlangıç tarihi", "Sözleşme ID", "Dosya adı"]); ws.getRow(1).font = { bold: true };
+          for (const g of secF) for (const x of g.l) ws.addRow([g.f.firma, g.f.sicil, g.f.nace, ROL_KISA[x.rol] || "", x.kisi, x.bas, x.id, sozDosyaAdi(g.f.firma, x.rol)]);
+          [50, 30, 10, 8, 28, 14, 14, 60].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+          await ktIndir(`Secili_Sozlesmeler_${ktGun()}.xlsx`, wb); sozDurum(`İndi: ${sozSec.length} sözleşme.`);
+        } catch (e) { sozDurum(e.message, true); } });
+      el.querySelectorAll("[data-szcik]").forEach(b => b.onclick = () => { const a = b.getAttribute("data-szcik"); sozSec = sozSec.filter(x => x !== a); sozKaydet(); sozListe(); });
+      el.querySelectorAll("[data-szsec]").forEach(c => c.onchange = () => { const a = c.getAttribute("data-szsec");
+        sozSec = sozSec.filter(x => x !== a); if (c.checked) sozSec.push(a); sozKaydet(); sozListe(); });
+      el.querySelectorAll("[data-szfirma]").forEach(c => c.onchange = () => { const f = tum.find(y => y.sicil === c.getAttribute("data-szfirma")); if (!f) return;
+        const al = f.l.map(x => x.a); sozSec = sozSec.filter(x => !al.includes(x)); if (c.checked) sozSec.push(...al); sozKaydet(); sozListe(); });
     }
     ktCiz(); ktTara();
-    ciz(); canliCoklu();
+    ciz(); canliCoklu(); planCiz(); sozCiz();
+    { const g = gezOku(); if (g) { git("oku"); ktDurum("Katip sayfayı yeniledi; okuma kaldığı yerden sürüyor…"); setTimeout(() => tumSayfalar(ktDurum, g), 1500); }
+      else if (kAyar.is && IS_AD[kAyar.is]) git(kAyar.is); }
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
-      kapat: () => { gezDur = true; if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
+      kapat: () => { gezDur = true; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
@@ -2825,7 +3285,7 @@
   button.is i{font-style:normal;width:32px;height:32px;border-radius:10px;background:#E2F1EE;color:#226E65;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
   button.is b{display:block;font-size:14px;font-weight:600}button.is small{display:block;font-size:12px;color:#5D6C7A;margin-top:2px}
   button.is::after{content:"›";margin-left:auto;padding-left:8px;font-size:22px;color:#8A97A3}
-  button.is.ikincil{background:transparent;border-style:dashed}
+  button.is.ikincil{background:transparent;border-style:dashed}button.is.baska{opacity:.75}
   .isbas{display:flex;align-items:center;gap:12px}.isbas b{font-size:16px;font-weight:600}
   button.geri{height:34px;padding:0 12px;border:1px solid #D5DFE2;border-radius:10px;background:#fff;color:#3F5060;font:inherit;font-size:13px;cursor:pointer;flex:none}
   button.geri:hover{background:#F1F5F6}
@@ -2884,6 +3344,10 @@
       <button class="is" data-git="firma"><i>2</i><span><b>Firma raporu (Fuzul, Rossmann…)</b><small>Grup firmanın şantiyeleri ayrı sayfalarda, güncel Katip durumu</small></span></button>
       <button class="is" data-git="pers"><i>3</i><span><b>Personel kalan süreleri (dakika)</b><small>Uzman, hekim ve DSP kalan dakikaları, vize uyarısı</small></span></button>
       <button class="is" data-git="ay"><i>4</i><span><b>Aylık çalışan sayısı</b><small>Firma başına günlük çalışan sayıları ve aylık ortalama</small></span></button>
+      <button class="is baska" data-git="oku"><i>5</i><span><b>Katip'i oku (sekmeler ve tüm sayfalar)</b><small>Katip'te çalışır</small></span></button>
+      <button class="is baska" data-git="plan"><i>6</i><span><b>Çoklu atama yap</b><small>Katip'te çalışır: firma altında kişi seç, plana ekle, hepsini birden</small></span></button>
+      <button class="is baska" data-git="canli"><i>7</i><span><b>Aynı rolde birden fazla sözleşme</b><small>Katip'te çalışır</small></span></button>
+      <button class="is baska" data-git="soz"><i>8</i><span><b>Çoklu hizmet sözleşmesi</b><small>Katip'te çalışır</small></span></button>
       <button class="is ikincil" data-git="ayar"><i>⚙</i><span><b>Ayarlar</b><small>Bölge, CRM görev saati birimi, önbellek</small></span></button>
       <div class="not" data-k="menuozet"></div>
     </div>
@@ -2902,7 +3366,7 @@
         <div class="not" style="margin-top:4px">CRM müşteri ya da proje adında aranır.</div>
         <div class="satir"><label class="ad">Önceki Excel'i (bir kez)</label><input type="file" data-k="grupornek" accept=".xlsx,.xls"><span class="not" data-k="grupornekbilgi"></span></div></div>
       <div class="kart" data-kart="pers"><h3><i></i>Katip personel Excel'ini seçin</h3>
-        <div class="not">Katip Otomasyonu › 3. Personellerin Kalan Dakikalarını Göster › Raporu İndir. T.C. kimlik no yalnız inen Excel'e geçer; araç saklamaz.</div>
+        <div class="not">Katip Otomasyonu › 3. Personellerin Kalan Dakikalarını Göster › Raporu İndir. T.C. kimlik no raporda yalnız maskeli görünür (123******90); tam hali hiçbir yere yazılmaz.</div>
         <div class="satir"><input type="file" data-k="persdosya" accept=".xlsx,.xls,.csv"></div><div class="not" data-k="persdurum"></div><div data-k="perskolon" style="margin-top:8px"></div></div>
       <div class="kart" data-kart="ay"><h3><i></i>Ayı seçin</h3>
         <div class="not">Çalışan sayıları, Atama kontrolü raporu her alındığında bu tarayıcıda birikir.</div>
@@ -2950,6 +3414,8 @@
     $("menuozet").textContent = p.join(" · ");
   };
   const git = ad => {
+    // Katip'te çalışan satırlar (İlker, 11 Aralık 22:39: tek menü): menüde kalır, hangi sitede açılacağı yazılır.
+    if (ad === "oku" || ad === "plan" || ad === "canli" || ad === "soz") { durumYaz("Bu iş Katip'te çalışır: Katip'te İSG Hizmet Sözleşmeleri sayfasını açıp aynı yer imine basın; aynı menü orada da açılır."); return; }
     acikIs = ad || null;
     $("v-menu").hidden = !!acikIs; $("v-is").hidden = !acikIs;
     if (!acikIs) { menuOzet(); return; }
@@ -3367,10 +3833,10 @@
           ...crmDegisim.yeni.map(r => ["Yeni eklenen", ...r]), ...crmDegisim.cikan.map(r => ["Çıkan / pasife düşen", ...r])] });
       }
       // Katip sayfasındaki panel için aşağı çekme listesi (T.C. yok). Pano ile taşınır.
-      cekL = cekListesi(sonuc); cokL = cokluListesi(sonuc);
-      try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL, coklu: cokL })); } catch (e) { /* */ }
-      $("cekkopya").disabled = !cekL.length && !cokL.length;
-      $("cekbilgi").textContent = cekL.length || cokL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil hazır.` : "Aşağı çekilecek sözleşme ve çoklu atama yok.";
+      cekL = cekListesi(sonuc); cokL = cokluListesi(sonuc); atL = sonuc.atama || [];
+      try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL, coklu: cokL, atama: atL })); } catch (e) { /* */ }
+      $("cekkopya").disabled = !cekL.length && !cokL.length && !atL.length;
+      $("cekbilgi").textContent = cekL.length || cokL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma hazır.` : "Aşağı çekilecek sözleşme, çoklu atama ve atanacak firma yok.";
       const sade = sadelestir(sonuc);
       await asama(`Excel dosyası yazılıyor (${sade.sayfalar.length} sayfa). Büyük raporda yarım dakika sürebilir…`);
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sade.sayfalar, sade.vurgu);
@@ -3393,11 +3859,11 @@
   };
 
   const cekKayit = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v : null; } catch (e) { return null; } })();
-  let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [];
-  if ((cekL && cekL.length) || cokL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil hazır.`; }
+  let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [], atL = cekKayit && Array.isArray(cekKayit.atama) ? cekKayit.atama : [];
+  if ((cekL && cekL.length) || cokL.length || atL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma hazır.`; }
   $("cekkopya").onclick = async () => {
-    if ((!cekL || !cekL.length) && !cokL.length) { durumYaz("Önce raporu alın."); return; }
-    const metin = cekMetni(cekL || [], bugun, cokL);
+    if ((!cekL || !cekL.length) && !cokL.length && !atL.length) { durumYaz("Önce raporu alın."); return; }
+    const metin = cekMetni(cekL || [], bugun, cokL, atL);
     try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
     catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
   };
@@ -3408,7 +3874,7 @@
     const p = kolonPaneli($("perskolon"), PERSONEL_ALANLAR, ilk.aoa, /(ad soyad|personel)/, A_KOLON + "personel");
     pers.panel = p; $("persrapor").disabled = false; kartOk();
   };
-  const persDurum = (t, kayit, tcVar) => { $("persdurum").textContent = pers ? `Yüklü: ${pers.ad} · ${saatYaz(t)}${eskiMi(t)}${kayit === false ? " · bu tarayıcıda saklanamadı" : ""}. Değiştirmek için yeni dosya seçin.${tcVar ? " T.C. kolonu saklanmaz: T.C.'li rapor için dosyayı yeniden seçin." : ""}` : ""; };
+  const persDurum = (t, kayit, tcVar) => { $("persdurum").textContent = pers ? `Yüklü: ${pers.ad} · ${saatYaz(t)}${eskiMi(t)}${kayit === false ? " · bu tarayıcıda saklanamadı" : ""}. Değiştirmek için yeni dosya seçin.` : ""; };
   $("persdosya").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
