@@ -45,7 +45,7 @@
     { alan: /^yillik egitim plani/, evrak: /yillik egitim|\byep\b|yillik plan|\byp\b/, yil: [0, 1] },
     { alan: /^yillik degerlendirme raporu/, evrak: /yillik degerlendirme|\bydr\b/, yil: [-1, 0] },
     { alan: /^isg egitim katilim formlari/, evrak: /katilim|egitim formu|temel isg egitim|isg egitim/ , haric: /acil durum|risk|destek|temsilci/ },
-    { alan: /^egitim sertifikalari/, evrak: /sertifika|^[a-z ]+ \d{2} \d{2} \d{4} \d{2} \d{2} \d{4}( \d+)? pdf$/, haric: /acil|risk|plan|prosedur|analiz|egitim|atama|rapor|katip/ },
+    { alan: /^egitim sertifikalari/, evrak: /sertifika|^[a-z ]+ \d{2} \d{2} \d{4} \d{2} \d{2} \d{4}( \d+)? pdf$/, haric: /acil|risk|plan|prosedur|analiz|katilim|atama|rapor|katip/ }, // "egitim" çıkarıldı: "Temel İSG Eğitim Sertifikası" gibi adlar eşleşsin
     { alan: /^sinav kagitlari/, evrak: /sinav|on test|son test/ },
     { alan: /^kkd zimmet/, evrak: /\bkkd\b|zimmet/ },
     { alan: /^onayli defter/, evrak: /defter/ },
