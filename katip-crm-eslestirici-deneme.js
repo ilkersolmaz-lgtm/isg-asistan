@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.21-deneme";
+  const SURUM = "0.22-deneme";
   const SICIL_UZUNLUK = 26;
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
@@ -94,6 +94,17 @@
     return t ? +t[0] : null;
   };
 
+  // Tarih hücresi gg.aa.yyyy metnine çevrilir: Date, Excel seri sayısı ya da metin (saat kısmı atılır).
+  const tarihMetni = v => {
+    if (v == null || v === "") return "";
+    const iki = n => String(n).padStart(2, "0");
+    const d = v instanceof Date ? v : typeof v === "number" && v > 20000 && v < 80000 ? new Date(Math.round((v - 25569) * 864e5)) : null;
+    if (d && !isNaN(d)) return `${iki(d.getUTCDate())}.${iki(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`;
+    const t = String(v).trim(), m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[3]}.${m[2]}.${m[1]}`;
+    return t.replace(/\s+\d{1,2}:\d{2}(:\d{2})?$/, "");
+  };
+
   function tehlikeKodu(v) {
     const t = norm(v);
     if (/cok tehlikeli/.test(t)) return "cok";
@@ -154,6 +165,10 @@
     { k: "dsp_kisi", ad: "DSP adı", re: /(\bdsp\b|diger sag)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
     { k: "dsp_sure", ad: "DSP süresi (dk)", re: /(\bdsp\b|diger sag).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bdsp\b|diger sag)/ },
     { k: "dsp_durum", ad: "DSP sözleşme durumu", re: /(\bdsp\b|diger sag).*durum|durum.*(\bdsp\b|diger sag)/ },
+    { k: "igu_bas", ad: "Uzman sözleşme başlangıcı", re: /(\bigu\b|is guvenligi|uzman).*baslangic/ },
+    { k: "ih_bas", ad: "Hekim sözleşme başlangıcı", re: /(\bih\b|hekim|doktor).*baslangic/ },
+    { k: "dsp_bas", ad: "DSP sözleşme başlangıcı", re: /(\bdsp\b|diger sag).*baslangic/ },
+    { k: "bas", ad: "Sözleşme başlangıcı (satır başına bir sözleşme ise)", re: /baslangic/, haric: /(\bigu\b|\bih\b|\bdsp\b|uzman|hekim|doktor)/ },
     { k: "bitis", ad: "Sözleşme bitiş / sonlanma tarihi", re: /(bitis|sonlanma|sona erme|fesih)/, haric: /(\bigu\b|\bih\b|\bdsp\b|uzman|hekim)/ },
     { k: "neden", ad: "Sonlanma nedeni / açıklama", re: /(neden|sebep|aciklama)/ }
   ];
@@ -263,8 +278,8 @@
       const f = al(row, "firma"); if (f && !k.firma) k.firma = String(f).trim();
       const c = sayi(al(row, "calisan")); if (c != null) k.calisan = c;
       const t = al(row, "tehlike"); if (t && !k.tehlike) k.tehlike = tehlikeKodu(t);
-      const ekle = (rol, kisi, sure, durum) => {
-        kisi = temizIsim(kisi); sure = sayi(sure); durum = durum == null ? "" : String(durum).trim();
+      const ekle = (rol, kisi, sure, durum, bas) => {
+        kisi = temizIsim(kisi); sure = sayi(sure); durum = durum == null ? "" : String(durum).trim(); bas = tarihMetni(bas);
         // Durum kolonu yoksa isim hücresinin rengi okunur. Kırmızı = sözleşme yok; boş hücrenin diğer renkleri (satır zemini) durum değildir.
         const ki = esl[rol + "_kisi"];
         const rgb = !durum && o.renk && ki != null && ki >= 0 && o.renk[idx] ? o.renk[idx][ki] : "";
@@ -273,15 +288,15 @@
         if (rd && kisi && rd.tip !== "yok") durum = rd.metin;
         if (!kisi && sure == null && !durum) return;
         const ds = durumSinifi(durum);
-        const g = { kisi, sure, durum, ds };
+        const g = { kisi, sure, durum, ds, bas };
         if (ds === "sonlanmis") k.sonlanan.push(Object.assign({ rol, bitis: al(row, "bitis") || "", neden: al(row, "neden") || "" }, g));
         else k.roller[rol].push(g);
       };
       if (satirlarModu) {
         const rol = rolKodu(al(row, "rol"));
-        if (rol) ekle(rol, al(row, "kisi"), al(row, "sure"), al(row, "durum"));
+        if (rol) ekle(rol, al(row, "kisi"), al(row, "sure"), al(row, "durum"), al(row, "bas"));
       } else {
-        for (const r of ROLLER) ekle(r, al(row, r + "_kisi"), al(row, r + "_sure"), al(row, r + "_durum"));
+        for (const r of ROLLER) ekle(r, al(row, r + "_kisi"), al(row, r + "_sure"), al(row, r + "_durum"), al(row, r + "_bas"));
         const genelDurum = al(row, "durum");
         if (durumSinifi(genelDurum) === "sonlanmis" && !k.sonlanan.length)
           k.sonlanan.push({ rol: "", kisi: "", sure: null, durum: String(genelDurum), ds: "sonlanmis", bitis: al(row, "bitis") || "", neden: al(row, "neden") || "" });
@@ -333,6 +348,8 @@
     }
     return ozet;
   }
+  // Katip sözleşme başlangıç tarihi (İlker, 11 Aralık: kaynağı İSG Katip). Birden çok sözleşme varsa hepsi yazılır.
+  const rolBaslangic = (k, r) => (k ? [...new Set(k.roller[r].map(g => g.bas).filter(Boolean))].join("; ") : "");
   const rolKisi = (k, r) => (k ? k.roller[r].map(g => g.kisi).filter(Boolean).join("; ") : "");
   const rolSure = (k, r) => { if (!k) return null; const v = k.roller[r].map(g => g.sure).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
   const rolDurum = (k, r) => (k ? [...new Set(k.roller[r].map(g => g.durum).filter(Boolean))].join("; ") : "");
@@ -477,7 +494,7 @@
       const iS = kol(/hizmet alan.*(sgk|detsis)/), iO = kol(/otomatik guncelleme/), iK = kol(/gorevlendirilen.*ad soyad/),
         iSt = kol(/sertifika tip/), iTip = kol(/sozlesme tip/), iSu = kol(/calisma suresi/), iF = kol(/hizmet alan.*unvan/),
         iC = kol(/hizmet alan.*calisan/), iStat = kol(/sozlesme statu/), iOn = kol(/sozlesme onay durum/), iM = kol(/mevzuata uygun/),
-        iT = kol(/tehlike sinif/), iId = kol(/^sozlesme id$/), iB = kol(/bitis tarih/);
+        iT = kol(/tehlike sinif/), iId = kol(/^sozlesme id$/), iB = kol(/bitis tarih/), iBa = kol(/baslangic tarih/);
       if (iS < 0) continue;
       sekmeler.push(sf.ad);
       for (const row of aoa.slice(bi + 1)) {
@@ -493,7 +510,7 @@
           firma: iF >= 0 && row[iF] != null ? String(row[iF]).trim() : "", calisan: iC >= 0 ? sayi(row[iC]) : null,
           statu: iStat >= 0 && row[iStat] != null ? String(row[iStat]).trim() : "", onay: iOn >= 0 && row[iOn] != null ? String(row[iOn]).trim() : "",
           mevzuat: iM >= 0 && row[iM] != null ? String(row[iM]).trim() : "", sekme: sf.ad, id,
-          tehlike: iT >= 0 ? tehlikeKodu(row[iT]) : "", bitis: iB >= 0 && row[iB] != null ? String(row[iB]).trim() : "", sicilHam: s.ham, sicilSorun: s.sorun };
+          tehlike: iT >= 0 ? tehlikeKodu(row[iT]) : "", bitis: iB >= 0 && row[iB] != null ? String(row[iB]).trim() : "", bas: iBa >= 0 ? tarihMetni(row[iBa]) : "", sicilHam: s.ham, sicilSorun: s.sorun };
         if (!kayit.has(s.sicil)) kayit.set(s.sicil, []);
         kayit.get(s.sicil).push(g);
         satir++; if (oto === true) otoVar++; else if (oto === false) otoYok++;
@@ -517,7 +534,7 @@
         const stat = durumSinifi(g.statu);
         const durum = stat === "sonlanmis" ? g.statu : (g.onay || g.statu);
         const ds = stat === "sonlanmis" ? "sonlanmis" : durumSinifi(durum);
-        const e = { kisi: g.kisi, sure: g.sure, durum, ds, oto: g.oto };
+        const e = { kisi: g.kisi, sure: g.sure, durum, ds, oto: g.oto, bas: g.bas, id: g.id };
         if (ds === "sonlanmis") k.sonlanan.push(Object.assign({ rol: g.rol, bitis: g.bitis, neden: "" }, e));
         else k.roller[g.rol].push(e);
       }
@@ -630,7 +647,7 @@
 
   // ---------- rapor sayfaları ----------
   const M1_BASLIK = ["CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "CRM çalışan sayısı",
-    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre", "CRM son okuma"];
+    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre", "Katip sözleşme başlangıcı", "CRM son okuma"];
 
   function raporHazirla(crmList, katipSonuc, opts) {
     const o = opts || {};
@@ -668,7 +685,7 @@
         const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
         rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
           // Süreler dakika olarak yazılır (İlker, 11 Aralık): CRM'deki saat 60 ile çarpılır.
-          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs, okumaZamani(c.sonOkuma)]);
+          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs, rolBaslangic(k, r), okumaZamani(c.sonOkuma)]);
         const i = rows.length - 1;
         if (c.calisan != null && k.calisan != null && c.calisan !== k.calisan) { isaret(ad, i, 5); isaret(ad, i, 6); }
         if (!kk && ger[r]) isaret(ad, i, 7, "kirmizi");
@@ -808,7 +825,7 @@
 
     // M3: süre kontrolü (2. aşama). Asgari süre koddaki MEVZUAT tablosundan: çalışan × dakika, büyük işyerinde tam zamanlı kişi.
     const sk = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM proje sınıfı", "Katip sınıfı",
-      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Süreye denk gelen çalışan", "Fark (dk)", "Not", "Katip sözleşme durumu", "Otomatik onay izni"]];
+      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Süreye denk gelen çalışan", "Fark (dk)", "Not", "Katip sözleşme durumu", "Otomatik onay izni", "Katip sözleşme başlangıcı"]];
     const M = mevz(K);
     const skSatir = [], cekSay = { satir: 0, igu: 0, ih: 0, dsp: 0, otoVar: 0, otoYok: 0 };
     for (const { c, k } of E.eslesen) {
@@ -862,7 +879,7 @@
           : `Onaylı sözleşme: ${ks} dk → ${asgari} dk (${fark} dk iner). Katip'te otomatik güncelleme onayı varsa "Asgari süreye çek"; onayı yoksa işyeri de onaylamalı, şimdilik dokunmayın.`; }
         else if (fark > 0) { durum = "Fazla ama sözleşme onaylı değil: şimdilik çekmeyin"; sira = 4; not = `Katip'te sözleşme durumu: ${onayMetin}. Sözleşme onaylanınca ${asgari} dk'ya çekilebilir.`; }
         else { durum = "Uygun"; sira = 5; if (cokTaseron) not = "Çok tehlikeli proje taşeronu: süre proje sınıfına göre hesaplandı"; }
-        skSatir.push([sira, durum, ...ham, asgari, ks, denk, fark, not, onayMetin, otoMetin]);
+        skSatir.push([sira, durum, ...ham, asgari, ks, denk, fark, not, onayMetin, otoMetin, rolBaslangic(k, r)]);
         if (sira === 2) { cekSay.satir++; cekSay[r] += fark; if (oto === true) cekSay.otoVar++; }
         if (/otomatik onay izni yok/.test(durum)) cekSay.otoYok++;
       }
@@ -871,6 +888,50 @@
     skSatir.sort((a, b) => a[0] - b[0] || (a[0] === 2 ? String(a[5]).localeCompare(String(b[5])) : 0)).forEach(s => sk.push(s.slice(1)));
     sk.forEach((s, i) => { if (i && /^Yetersiz/.test(s[0])) isaret("Süre Kontrolü", i, 0, "kirmizi"); else if (i && /aşağı çekilmez|onaylı değil|onay izni yok/.test(s[0])) isaret("Süre Kontrolü", i, 0); else if (i && /çekilebilir/.test(s[0])) isaret("Süre Kontrolü", i, 0, "gri"); });
     sayfalar.push({ ad: "Süre Kontrolü", satirlar: sk });
+
+    // Çoklu atama (İlker, 11 Aralık): bir işyerinde her rolde en fazla bir devam eden sözleşme olmalı. CRM'de kişi değiştirilip
+    // Katip'te eski kişinin sözleşmesi sonlandırılmamışsa aynı rolde iki kişi görünür. Sonlandırmayı İlker Katip'te yapar.
+    const CA = "Çoklu Atama";
+    const ca = [["Rol", "Sicil no", "İSG Katip müşteri adı", "CRM müşteri adı", "Proje sipariş no", "Katip'te atanan kişi", "Katip sözleşme durumu",
+      "Katip sözleşme başlangıcı", "Süre (dk)", "Katip sözleşme ID", "CRM'de atanan kişi", "Ne yapılmalı"]];
+    const crmBySicilCa = new Map(E.eslesen.map(x => [x.k.sicil, x.c]));
+    // Katip Otomasyonu Excel'i her rolde tek kişi gösterir; çoklu atama ancak İSG Hizmet Sözleşmeleri dışa aktarımıyla görülür.
+    const cokluKaynak = !!(o.hizmet || katipSonuc.kaynak === "hizmet");
+    const cokluSay = { sicil: 0, satir: 0, igu: 0, ih: 0, dsp: 0, kaynak: cokluKaynak };
+    for (const k of katipList) {
+      const c = crmBySicilCa.get(k.sicil) || null;
+      const hzL = o.hizmet && o.hizmet.kayit ? (o.hizmet.kayit.get(k.sicil) || []) : [];
+      let sicilVar = false;
+      for (const r of ROLLER) {
+        // İSG Hizmet Sözleşmeleri dışa aktarımı yüklendiyse tam sözleşme listesi oradan; yoksa Katip Excel'indeki atamalar.
+        const hzR = hzL.filter(g => g.rol === r && durumSinifi(g.statu) !== "sonlanmis")
+          .map(g => ({ kisi: g.kisi, sure: g.sure, durum: g.onay || g.statu, bas: g.bas, id: g.id }));
+        const liste = (hzR.length ? hzR : k.roller[r]).filter(g => g.kisi);
+        const kisiler = [];
+        for (const g of liste) if (!kisiler.some(x => ayniKisi(x.kisi, g.kisi))) kisiler.push(g);
+        if (kisiler.length < 2) continue;
+        sicilVar = true; cokluSay[r]++;
+        const ck = c ? c.kisi[r] : "";
+        for (const g of kisiler) {
+          const id = g.id || ((hzL.find(h => h.rol === r && h.kisi && ayniKisi(h.kisi, g.kisi)) || {}).id || "");
+          const bas = g.bas || ((hzL.find(h => h.rol === r && h.kisi && ayniKisi(h.kisi, g.kisi)) || {}).bas || "");
+          const crmdeki = ck && ayniKisi(ck, g.kisi);
+          const ne = !c ? "Sicil CRM'de eşleşmedi: hangi sözleşmenin kalacağını kontrol edin."
+            : !ck ? "CRM'de bu rolde kişi yok: hangi sözleşmenin kalacağını kontrol edin."
+            : crmdeki ? "CRM'deki kişi: kalır."
+            : "CRM'de atanan kişi bu değil: eski atama olabilir. Kontrol edip Katip'te sözleşmesini sonlandırın.";
+          ca.push([ROL_AD[r], k.sicilHam || k.sicil, k.firma, c ? c.musteri : "", c ? c.projeNo : "", g.kisi, g.durum || "", bas,
+            g.sure == null ? "" : g.sure, id, ck || "", ne]);
+          cokluSay.satir++;
+          if (c && ck && !crmdeki) { isaret(CA, ca.length - 1, 5, "kirmizi"); isaret(CA, ca.length - 1, 11, "kirmizi"); }
+          else if (!crmdeki) isaret(CA, ca.length - 1, 11);
+        }
+      }
+      if (sicilVar) cokluSay.sicil++;
+    }
+    if (ca.length === 1) ca.push(cokluKaynak ? ["Yok", "", "", "", "", "", "", "", "", "", "", ""]
+      : ["Denetlenemedi: Katip Otomasyonu Excel'i her rolde tek kişi gösterir. Katip › İSG Hizmet Sözleşmeleri › Devam Eden sekmesinin dışa aktarımını da seçin.", "", "", "", "", "", "", "", "", "", "", ""]);
+    sayfalar.push({ ad: CA, satirlar: ca });
 
     // M5: atama süzgeci (2. aşama)
     const az = [["Sonuç", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM'de atanan kişi", "Katip çalışan", "Dayanak"]];
@@ -1139,7 +1200,7 @@
 
     return { sayfalar, vurgu, E, sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length,
       bayi: { cikarilan: bayiDisi.length, projeler: crmList.filter(bayiMi).length, etiketler: bayiEtiketler, okunmamis: crmList.filter(c => !c.bayiOkundu).length },
-      cuSay: cuS.length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay, asagiCek: cekSay, katipKaynak: katipSonuc.kaynak || "otomasyon",
+      cuSay: cuS.length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay, asagiCek: cekSay, coklu: cokluSay, katipKaynak: katipSonuc.kaynak || "otomasyon",
       bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
   }
 
@@ -1153,6 +1214,8 @@
       lejant: [["kirmizi", "Atanacak: gerekli rol Katip'te yok (rol kolonu da kırmızı)"], ["sari", "Hizmet kapsam alanı CRM'de boş"]] },
     "Uyuşmazlıklar": { renk: "FFED7D31", aciklama: "Katip ile CRM'de atanan kişi ya da görev süresi farklı olan projeler.",
       lejant: [["kirmizi", "Farklı kişi, bir tarafta kişi yok ya da süre farkı büyük (30 dk ve üstü ya da %20 ve üstü)"], ["sari", "Süre farkı küçük"]] },
+    "Çoklu Atama": { renk: "FFC00000", aciklama: "Aynı işyerinde aynı rolde (uzman, hekim ya da DSP) birden fazla devam eden sözleşme. Her rolde en fazla bir sözleşme olmalı. CRM'de kişi değiştirilip Katip'te eski sözleşme sonlandırılmadıysa burada görünür. Araç Katip'te hiçbir şeyi sonlandırmaz.",
+      lejant: [["kirmizi", "CRM'de atanan kişi bu değil: eski atama olabilir, kontrol edip sonlandırın"], ["sari", "CRM'de kişi yok ya da sicil eşleşmedi: hangisinin kalacağını kontrol edin"]] },
     "CRM Uyarıları": { renk: "FFBF8F00", aciklama: "CRM'de düzeltilecek alanların listesi. Her satır bir projede bir alandır: CRM'de ne yazıyor, Katip'te ne yazıyor ve CRM'de ne yapılmalı. Örnek: çalışan sayısı Katip'tekinden farklıysa CRM'deki sayıyı güncelleyin. Araç CRM'e yazmaz, düzeltmeyi siz yaparsınız." },
     "Sözleşme Durumu": { renk: "FF2F5597", aciklama: "Onaylı atamalar şantiye sırasıyla: sözleşme çekilebilir mi, onay mı bekliyor.",
       lejant: [["kirmizi", "Not kolonunda: uyuşmazlık, Katip'te onaylı ama CRM'de kişi adı yok"], ["sari", "Sonuçta: kontrol et. CRM müşteri adında: ad başka şantiyenin"]] },
@@ -1239,6 +1302,7 @@
     };
     kopya("Atanacaklar");
     kopya("Uyuşmazlıklar");
+    kopya("Çoklu Atama");
     kopya("CRM Uyarıları");
     kopya("Sözleşme Durumu");
     kopya("Süre Kontrolü");
@@ -1304,6 +1368,11 @@
       ["ÖNE ÇIKANLAR", ""],
       ["Atanacak", `${a.firma || 0} firma: ${a.igu || 0} uzman, ${a.ih || 0} hekim, ${a.dsp || 0} DSP ataması`],
       ["Katip–CRM uyuşmazlığı", `${n.uyusmaz || 0} satır, ${n.uyusmazKirmizi || 0} tanesi kırmızı`],
+      ...(n.coklu ? [["Çoklu atama", !n.coklu.kaynak && !n.coklu.sicil
+        ? "Denetlenemedi: Katip Otomasyonu Excel'i her rolde tek kişi gösterir. 2. adımda Katip › İSG Hizmet Sözleşmeleri › Devam Eden dışa aktarımını da seçin."
+        : n.coklu.sicil
+        ? `${n.coklu.sicil} işyerinde aynı rolde birden fazla devam eden sözleşme (uzman ${n.coklu.igu}, hekim ${n.coklu.ih}, DSP ${n.coklu.dsp}). CRM'deki kişi olmayan satırlar kırmızı: Çoklu Atama sayfası.`
+        : "Yok: her işyerinde her rolde en fazla bir devam eden sözleşme var."]] : []),
       ...(n.asagiCek ? [["Asgariye çekilebilir", n.asagiCek.otoVar + n.asagiCek.otoYok
         ? `${n.asagiCek.satir} onaylı sözleşme, otomatik onay izni var (Süre Kontrolü, sicil sırasıyla); inecek süre: uzman ${n.asagiCek.igu} dk, hekim ${n.asagiCek.ih} dk, DSP ${n.asagiCek.dsp} dk. Otomatik onay izni olmayan ${n.asagiCek.otoYok} sözleşme listede sarı: şimdilik çekilmez. Çok tehlikeli proje taşeronları bu sayıda yok.`
         : `${n.asagiCek.satir} onaylı sözleşme (Süre Kontrolü, sicil sırasıyla); inecek süre: uzman ${n.asagiCek.igu} dk, hekim ${n.asagiCek.ih} dk, DSP ${n.asagiCek.dsp} dk. Yalnız otomatik güncelleme onayı olanlar çekilir; çok tehlikeli proje taşeronları bu sayıda yok.`]] : []),
@@ -1498,12 +1567,29 @@
     l.sort((a, b) => a.sicil.localeCompare(b.sicil) || a.rol.localeCompare(b.rol));
     return l;
   }
-  const cekMetni = (l, tarih) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l });
+  // Çoklu atama listesi (İlker, 11 Aralık): Katip'teki panel aynı rolde iki sözleşmesi olan sicilleri gösterir; CRM'deki kişi olmayan kırmızı.
+  function cokluListesi(sonuc) {
+    const ca = (sonuc.sayfalar.find(s => s.ad === "Çoklu Atama") || { satirlar: [] }).satirlar;
+    const B = ca[0] || [], i = ad => B.indexOf(ad);
+    const iR = i("Rol"), iS = i("Sicil no"), iF = i("İSG Katip müşteri adı"), iC = i("CRM müşteri adı"), iK = i("Katip'te atanan kişi"),
+      iD = i("Katip sözleşme durumu"), iB = i("Katip sözleşme başlangıcı"), iId = i("Katip sözleşme ID"), iCk = i("CRM'de atanan kişi"), iN = i("Ne yapılmalı");
+    const l = [];
+    for (const r of ca.slice(1)) {
+      if (!r[iK]) continue;
+      const ne = String(r[iN] || "");
+      l.push({ sicil: String(r[iS] || ""), firma: String(r[iF] || r[iC] || ""), rol: String(r[iR] || ""), kisi: String(r[iK]), durum: String(r[iD] || ""),
+        bas: String(r[iB] || ""), id: String(r[iId] || ""), crmKisi: String(r[iCk] || ""), ne, eski: /eski atama olabilir/.test(ne), crmdeki: /^CRM'deki kişi/.test(ne) });
+    }
+    l.sort((a, b) => a.sicil.localeCompare(b.sicil) || a.rol.localeCompare(b.rol));
+    return l;
+  }
+  const cekMetni = (l, tarih, coklu) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l, coklu: coklu || [] });
   function cekOku(metin) {
     const t = String(metin || "").trim();
     const j = t.indexOf(CEK_ISARET); if (j < 0) throw new Error("Bu metin eşleştiricinin aşağı çekme listesi değil. CRM'deki panelde \"Katip için listeyi kopyala\"ya basıp buraya yapıştırın");
     const v = JSON.parse(t.slice(j + CEK_ISARET.length).trim());
     if (!v || !Array.isArray(v.liste)) throw new Error("Liste okunamadı");
+    if (!Array.isArray(v.coklu)) v.coklu = [];
     return v;
   }
   // Katip tablosunda satır seçimi için: satır metninde sicil (ayraçsız) ve rol geçiyor mu. Sertifika tipinden rol okunur.
@@ -1518,7 +1604,7 @@
 
   const CEKIRDEK = { SURUM, MEVZUAT, haftalikSablon, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
-    durumSinifi, cekListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
+    durumSinifi, cekListesi, cokluListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
 
   // =====================================================================
@@ -1552,7 +1638,7 @@
       .s{border:1px solid #E3ECEA;border-radius:10px;padding:8px;margin:8px 0}.s.y{opacity:.5}
       .s .f{font-weight:600}.s .n{font:12px monospace;color:#3F5060}.r{margin:2px 0}.uy{color:#B4232A}.ok{color:#1E7A3C}
       .sek{display:flex;gap:6px;margin:6px 0}.sek button{flex:1}.sek button.a{background:#226E65;color:#fff}
-    </style><div class="p"><div class="b"><b>Aşağı çekme listesi</b><span class="chip">v${SURUM}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
+    </style><div class="p"><div class="b"><b>Aşağı çekme ve çoklu atama</b><span class="chip">v${SURUM}</span><button class="x" data-k="kucult" title="Küçült">–</button><button class="x" data-k="kapat" title="Kapat">×</button></div>
       <div class="i" data-k="ic"></div></div>`;
     document.documentElement.appendChild(host);
     const $ = k => kok.querySelector(`[data-k="${k}"]`);
@@ -1567,12 +1653,14 @@
       return tr ? [...tr.cells].map(c => norm(c.textContent)) : [];
     };
     function temizle() { for (const e of isaretli) { e.el.style.outline = e.o; e.el.style.backgroundColor = e.bg; e.el.removeAttribute("data-katipcrm"); } isaretli = []; }
+    const RENK = { yesil: ["3px solid #1E7A3C", "#E7F6EC"], sari: ["2px dashed #B98B00", "#FFF8E1"], kirmizi: ["3px solid #B4232A", "#FDECEC"] };
     function sayfadaGoster(sicil, ilk) {
       temizle(); aktif = sicil;
-      const hedef = veri.liste.filter(x => x.sicil === sicil);
-      const sonuc = [];
+      const hedef = veri.liste.filter(x => x.sicil === sicil), cokH = (veri.coklu || []).filter(x => x.sicil === sicil);
+      const sonuc = [], canli = {};
       for (const tablo of document.querySelectorAll("table")) {
-        const B = basliklar(tablo), iSure = B.findIndex(h => /calisma suresi/.test(h)), iOto = B.findIndex(h => /otomatik guncelleme/.test(h));
+        const B = basliklar(tablo), iSure = B.findIndex(h => /calisma suresi/.test(h)), iOto = B.findIndex(h => /otomatik guncelleme/.test(h)),
+          iAd = B.findIndex(h => /ad soyad/.test(h) && !/\btc\b/.test(h)), iStat = B.findIndex(h => /sozlesme statu/.test(h));
         for (const tr of tablo.rows) {
           if (tr.querySelector("th")) continue;
           const hucre = [...tr.cells];
@@ -1580,17 +1668,32 @@
           const rol = satirRolu(tr.textContent), h = hedef.find(x => x.rol === rol);
           const sure = iSure >= 0 && hucre[iSure] ? sayi(hucre[iSure].textContent) : null;
           const otoHam = iOto >= 0 && hucre[iOto] ? hucre[iOto].textContent.trim() : "";
-          sonuc.push({ rol, hedef: !!(h && h.cek), sure, oto: otoHam, h });
+          const metin = norm(tr.textContent), kisiHam = iAd >= 0 && hucre[iAd] ? hucre[iAd].textContent.trim() : "";
+          const statu = iStat >= 0 && hucre[iStat] ? norm(hucre[iStat].textContent) : metin;
+          const devam = !/(sonlan|iptal)/.test(statu);
+          // Sayfada aynı rolde birden fazla devam eden kişi: listede olmasa da uyarılır.
+          if (devam && rol && kisiHam) { (canli[rol] = canli[rol] || []); if (!canli[rol].some(x => ayniKisi(x, kisiHam))) canli[rol].push(kisiHam); }
+          const ck = cokH.find(x => x.rol === rol && (kisiHam ? ayniKisi(x.kisi, kisiHam) : metin.includes(norm(x.kisi))));
+          // Aynı rolde birden çok satır varsa yalnız listedeki süreyle aynı olan yeşil olur.
+          const hedefMi = !!(h && h.cek && (sure == null || h.simdi == null || sure === +h.simdi));
+          const renk = sekme === "coklu" ? (ck ? (ck.eski ? "kirmizi" : ck.crmdeki ? "yesil" : "sari") : "sari") : (hedefMi ? "yesil" : "sari");
+          sonuc.push({ rol, hedef: hedefMi, sure, oto: otoHam, h, ck, kisi: kisiHam, renk, devam });
           isaretli.push({ el: tr, o: tr.style.outline, bg: tr.style.backgroundColor });
           tr.setAttribute("data-katipcrm", "1");
-          tr.style.outline = h && h.cek ? "3px solid #1E7A3C" : "2px dashed #B98B00";
-          tr.style.backgroundColor = h && h.cek ? "#E7F6EC" : "#FFF8E1";
+          tr.style.outline = RENK[renk][0]; tr.style.backgroundColor = RENK[renk][1];
         }
       }
       if (ilk && isaretli[0]) isaretli[0].el.scrollIntoView({ block: "center" });
       const kutu = kok.querySelector(`[data-sonuc="${sicil}"]`); if (!kutu) return;
       if (!sonuc.length) { kutu.innerHTML = `<span class="uy">Bu sicil sayfada görünmüyor.</span> Katip'te "Hizmet Alan İşyeri SGK/DETSİS No" filtresine sicili yapıştırıp Filtrele'ye basın; satırlar kendiliğinden renklenir.`; return; }
-      kutu.innerHTML = sonuc.map(s => {
+      const cokCanli = Object.entries(canli).filter(([, l]) => l.length > 1)
+        .map(([r, l]) => `<div class="r uy">Sayfada ${esc(r)} rolünde ${l.length} devam eden sözleşme var: ${l.map(esc).join(", ")}. En fazla bir olmalı.</div>`).join("");
+      if (sekme === "coklu") {
+        kutu.innerHTML = cokCanli + sonuc.map(s => `<div class="r">${s.renk === "kirmizi" ? '<span class="uy">Kırmızı satır</span>' : s.renk === "yesil" ? '<span class="ok">Yeşil satır</span>' : "Sarı satır"}: ${esc(s.rol || "rol okunamadı")}${s.kisi ? ", " + esc(s.kisi) : ""}${s.devam ? "" : " (sonlanmış)"}${s.ck ? " → " + esc(s.ck.ne) : ""}</div>`).join("")
+          + `<div class="not">Kırmızı satır CRM'de atanan kişi değil. Kontrol edip sözleşmeyi Katip'te kendiniz sonlandırın; araç hiçbir tuşa basmaz.</div>`;
+        return;
+      }
+      kutu.innerHTML = cokCanli + sonuc.map(s => {
         const sd = s.h && s.sure != null && s.h.simdi != null && s.sure !== +s.h.simdi ? ` <span class="uy">Katip'te şimdi ${s.sure} dk (listede ${esc(s.h.simdi)} dk): listeyi yenileyin</span>` : "";
         return `<div class="r">${s.hedef ? '<span class="ok">Yeşil satır</span>' : "Sarı satır"}: ${esc(s.rol || "rol okunamadı")}${s.sure != null ? ", " + s.sure + " dk" : ""}${s.oto ? ", otomatik onay: " + esc(s.oto) : ""}${s.hedef ? " → çekilecek" : ""}${sd}</div>`;
       }).join("") + `<div class="not">Yeşil satırı seçin, "1 Öğe Seçildi" yazısını ve asgari süreyi kontrol edip "Seçilenleri Asgari Süreye Çek"e kendiniz basın.</div>`;
@@ -1608,20 +1711,25 @@
         $("yukle").onclick = () => { try { veri = cekOku($("yapistir").value); yaz(A_CEK, veri); yapildi = {}; yaz(A_YAPILDI, yapildi); ciz(); } catch (e) { $("hata").textContent = e.message; } };
         return;
       }
-      const cekL = veri.liste.filter(x => x.cek), yokL = veri.liste.filter(x => !x.cek);
-      const gosterL = sekme === "cek" ? cekL : yokL;
+      const cekL = veri.liste.filter(x => x.cek), yokL = veri.liste.filter(x => !x.cek), cokL = veri.coklu || [];
+      const gosterL = sekme === "cek" ? cekL : sekme === "coklu" ? cokL : yokL;
       const gruplar = []; for (const x of gosterL) { let g = gruplar.find(y => y.sicil === x.sicil); if (!g) gruplar.push(g = { sicil: x.sicil, firma: x.firma, l: [] }); g.l.push(x); }
-      const biten = gruplar.filter(g => yapildi[g.sicil]).length;
+      const cokSicil = new Set(cokL.map(x => x.sicil)).size;
+      const yk = sicil => (sekme === "coklu" ? "c:" : "") + sicil;
+      const satirMetni = x => sekme === "coklu"
+        ? `<div class="r ${x.eski ? "uy" : x.crmdeki ? "ok" : ""}">${esc(x.rol)}: ${esc(x.kisi)}${x.bas ? ", başlangıç " + esc(x.bas) : ""}${x.durum ? ", " + esc(x.durum) : ""}${x.id ? ", sözleşme " + esc(x.id) : ""}. ${esc(x.ne)}</div>`
+        : `<div class="r">${esc(x.rol)}: ${esc(x.simdi)} dk → ${esc(x.asgari)} dk (${esc(x.fark)} dk iner)${x.oto ? ", otomatik onay izni " + esc(x.oto.toLocaleLowerCase("tr")) : ""}</div>`;
+      const biten = gruplar.filter(g => yapildi[yk(g.sicil)]).length;
       ic.innerHTML = `<div class="not">Liste ${esc(veri.tarih || "")} raporundan. Araç Katip'te hiçbir tuşa basmaz; seçimi ve "Seçilenleri Asgari Süreye Çek"i siz yaparsınız.</div>
-        <div class="sek"><button class="d ${sekme === "cek" ? "a" : ""}" data-k="s1">Çekilecek (${cekL.length})</button><button class="d ${sekme === "yok" ? "a" : ""}" data-k="s2">Onay izni yok (${yokL.length})</button></div>
-        <div class="not">${sekme === "cek" ? `${gruplar.length} sicil, ${biten} tanesi yapıldı olarak işaretli.` : "Otomatik onay izni olmayanlar: çekilirse karşı taraf onaylayana kadar bekler. Şimdilik çekmeyin."}</div>
-        ${gruplar.map(g => `<div class="s ${yapildi[g.sicil] ? "y" : ""}"><div class="f">${esc(g.firma)}</div><div class="n">${esc(g.sicil)}</div>
-          ${g.l.map(x => `<div class="r">${esc(x.rol)}: ${esc(x.simdi)} dk → ${esc(x.asgari)} dk (${esc(x.fark)} dk iner)${x.oto ? ", otomatik onay izni " + esc(x.oto.toLocaleLowerCase("tr")) : ""}</div>`).join("")}
+        <div class="sek"><button class="d ${sekme === "cek" ? "a" : ""}" data-k="s1">Çekilecek (${cekL.length})</button><button class="d ${sekme === "yok" ? "a" : ""}" data-k="s2">Onay izni yok (${yokL.length})</button><button class="d ${sekme === "coklu" ? "a" : ""}" data-k="s3">Çoklu atama (${cokSicil})</button></div>
+        <div class="not">${sekme === "cek" ? `${gruplar.length} sicil, ${biten} tanesi yapıldı olarak işaretli.` : sekme === "coklu" ? "Aynı rolde birden fazla devam eden sözleşme. Kırmızı: CRM'de atanan kişi değil, eski atama olabilir. Sonlandırmayı siz yaparsınız." : "Otomatik onay izni olmayanlar: çekilirse karşı taraf onaylayana kadar bekler. Şimdilik çekmeyin."}</div>
+        ${gruplar.map(g => `<div class="s ${yapildi[yk(g.sicil)] ? "y" : ""}"><div class="f">${esc(g.firma)}</div><div class="n">${esc(g.sicil)}</div>
+          ${g.l.map(satirMetni).join("")}
           <button class="d" data-kopya="${esc(g.sicil)}">Sicili kopyala</button><button class="d" data-goster="${esc(g.sicil)}">Sayfada göster</button>
-          ${sekme === "cek" ? `<label><input type="checkbox" data-yapildi="${esc(g.sicil)}" ${yapildi[g.sicil] ? "checked" : ""}> Yapıldı</label>` : ""}
+          ${sekme !== "yok" ? `<label><input type="checkbox" data-yapildi="${esc(yk(g.sicil))}" ${yapildi[yk(g.sicil)] ? "checked" : ""}> Yapıldı</label>` : ""}
           <div data-sonuc="${esc(g.sicil)}"></div></div>`).join("") || '<div class="not">Liste boş.</div>'}
         <button class="d" data-k="degistir">Listeyi değiştir</button>`;
-      $("s1").onclick = () => { sekme = "cek"; ciz(); }; $("s2").onclick = () => { sekme = "yok"; ciz(); };
+      $("s1").onclick = () => { sekme = "cek"; ciz(); }; $("s2").onclick = () => { sekme = "yok"; ciz(); }; $("s3").onclick = () => { sekme = "coklu"; ciz(); };
       $("degistir").onclick = () => { veri = null; aktif = null; temizle(); ciz(); };
       ic.querySelectorAll("[data-kopya]").forEach(b => b.onclick = async () => {
         const s = b.getAttribute("data-kopya");
@@ -2364,6 +2472,8 @@
     } catch (e) { durumYaz("Hata: " + e.message); }
   };
 
+  // Bu oturumda doğrulaması denenmiş projeler: tuşa yeniden basınca aynı projeler tekrar okunmaz (İlker, 11 Aralık: doğrulama başa sardı).
+  const tazeDenendi = new Set();
   async function uyusmazlariTazele(sonuc) {
     const gunBasi = new Date(); gunBasi.setHours(0, 0, 0, 0);
     const noIle = new Map(crm.map((c, i) => [String(c.projeNo), i]));
@@ -2372,29 +2482,39 @@
     for (const sy of sonuc.sayfalar) {
       const bas = sy.satirlar[0] || [];
       const ci = bas.findIndex(h => /sipari[sş] no|^proje no$/i.test(String(h || "")));
-      if (ci < 0 || /^(Özet|İstatistik)$/.test(sy.ad)) continue;
+      // Eşleşmedi doğrulanmaz: eşleşmeyen CRM projesi uyuşmazlık değildir ve sayısı yüzlerce olabilir (İlker, 11 Aralık: 400 proje okunuyordu).
+      if (ci < 0 || /^(Özet|İstatistik|Eşleşmedi)$/.test(sy.ad)) continue;
       const vr = new Set(((sonuc.vurgu || {})[sy.ad] || []).map(v => v[0]));
       sy.satirlar.forEach((r, i) => {
         if (!i || (M1.has(sy.ad) && !vr.has(i))) return;
+        // Sorunsuz satırlar doğrulanmaz: Süre Kontrolü'nde "Uygun", Sözleşme Durumu'nda notsuz "Sözleşme çekilebilir", Çoklu Atama'da CRM'deki kişi.
+        if (sy.ad === "Süre Kontrolü" && /^Uygun/.test(String(r[0] || ""))) return;
+        if (sy.ad === "Sözleşme Durumu" && /^Sözleşme çekilebilir/.test(String(r[0] || "")) && !r[11]) return;
+        if (sy.ad === "Çoklu Atama" && /^CRM'deki kişi/.test(String(r[11] || ""))) return;
         const j = noIle.get(String(r[ci] == null ? "" : r[ci])); if (j != null) hedef.add(j);
         // Atanacaklar'daki projede bayi referans kanalı alanı henüz okunmadıysa (eski önbellek) proje bugün okunmuş olsa da yeniden okunur.
         if (j != null && sy.ad === "Atanacaklar" && !crm[j].bayiOkundu) bayiHedef.add(j);
       });
     }
-    const eski = [...new Set([...bayiHedef, ...[...hedef].filter(j => !crm[j].sonOkuma || crm[j].sonOkuma < gunBasi.getTime())])];
-    const sinir = 400, liste = eski.slice(0, sinir);
+    const eski = [...new Set([...bayiHedef, ...[...hedef].filter(j => !crm[j].sonOkuma || crm[j].sonOkuma < gunBasi.getTime())])]
+      .filter(j => !tazeDenendi.has(crm[j].pid));
+    const sinir = 150, liste = eski.slice(0, sinir);
     if (!liste.length) return { okunan: 0, kalan: 0 };
     const ob = jsonOku(A_CRM) || {}; let k = 0, okunan = 0, hata = 0;
     const isci = async () => {
-      while (k < liste.length) {
+      while (k < liste.length && !tazeDurdur) {
         const j = liste[k++], c = crm[j];
-        durumYaz(`Rapor öncesi doğrulama: uyuşmazlık çıkan ${liste.length} proje CRM'den taze okunuyor (${okunan + hata}/${liste.length})…`);
+        tazeDenendi.add(c.pid);
+        durumYaz(`Rapor öncesi doğrulama: uyuşmazlık çıkan ${liste.length} proje CRM'den taze okunuyor (${okunan + hata}/${liste.length})…\nBeklemek istemezseniz yukarıdaki tuşa basın: rapor şimdiki bilgiyle iner.`);
+        $("rapor").disabled = false; $("rapor").textContent = `Doğrulama ${okunan + hata}/${liste.length}: beklemeden indir`;
         try {
           const q = await projeOku(c.pid), t = Date.now();
           ob[c.pid] = Object.assign({}, ob[c.pid] || {}, { t, p: q, v: 2 });
           let yeni = crmKaydi(Object.assign({}, q, { _t: t }));
           if (!yeni.bolge && c.bolge) yeni = Object.assign({}, yeni, { bolge: c.bolge, bolgeEtiket: c.bolgeEtiket });
           crm[j] = yeni; okunan++;
+          // Okunanlar 25'te bir önbelleğe yazılır: sayfa yenilense ya da yer imine yeniden basılsa da baştan okunmaz.
+          if (okunan % 25 === 0) jsonYaz(A_CRM, ob);
         } catch (e) { hata++; }
       }
     };
@@ -2402,9 +2522,17 @@
     jsonYaz(A_CRM, ob);
     return { okunan, kalan: eski.length - okunan };
   }
+  // Rapor öncesi doğrulama sürerken tuş açık kalır ve "beklemeden indir" olur (İlker, 11 Aralık: tuş kapalı görününce bozuk sandı).
+  let raporSuruyor = false, tazeDurdur = false;
+  const RAPOR_ETIKET = "Atama kontrolü raporunu indir";
   $("rapor").onclick = async () => {
+    if (raporSuruyor) {
+      if (!tazeDurdur) { tazeDurdur = true; $("rapor").disabled = true; $("rapor").textContent = "Rapor hazırlanıyor…"; durumYaz("Doğrulama durduruldu; rapor şimdiki bilgiyle hazırlanıyor. Taze okunamayan projeler raporda \"CRM son okuma\" kolonunda görünür."); }
+      return;
+    }
     if (eksikAdim()) { durumYaz(eksikAdim()); return; }
     durumYaz("Rapor hazırlanıyor… (büyük dosyada birkaç saniye sürer)");
+    raporSuruyor = true; tazeDurdur = false;
     $("rapor").disabled = true;
     await new Promise(r => setTimeout(r, 30));
     try {
@@ -2421,6 +2549,7 @@
       let sonuc = raporHazirla(crm, ks, secenek);
       // Uyuşmazlık çıkan ve bugün okunmamış CRM projeleri raporlanmadan önce CRM'den taze okunur, rapor yeniden hazırlanır (İlker, 11 Aralık).
       const taze = await uyusmazlariTazele(sonuc);
+      $("rapor").disabled = true; $("rapor").textContent = "Rapor hazırlanıyor…";
       if (taze.okunan) sonuc = raporHazirla(crm, ks, secenek);
       if (taze.kalan) uyarilar.push(`${taze.kalan} uyuşmaz proje bugün taze okunamadı; "CRM son okuma" kolonuna bakın.`);
       if (crmDegisim && (crmDegisim.yeni.length || crmDegisim.cikan.length)) {
@@ -2429,9 +2558,10 @@
           ...crmDegisim.yeni.map(r => ["Yeni eklenen", ...r]), ...crmDegisim.cikan.map(r => ["Çıkan / pasife düşen", ...r])] });
       }
       // Katip sayfasındaki panel için aşağı çekme listesi (T.C. yok). Pano ile taşınır.
-      cekL = cekListesi(sonuc); try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL })); } catch (e) { /* */ }
-      $("cekkopya").disabled = !cekL.length;
-      $("cekbilgi").textContent = cekL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok satırı hazır.` : "Aşağı çekilecek sözleşme yok.";
+      cekL = cekListesi(sonuc); cokL = cokluListesi(sonuc);
+      try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL, coklu: cokL })); } catch (e) { /* */ }
+      $("cekkopya").disabled = !cekL.length && !cokL.length;
+      $("cekbilgi").textContent = cekL.length || cokL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil hazır.` : "Aşağı çekilecek sözleşme ve çoklu atama yok.";
       const sade = sadelestir(sonuc);
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sade.sayfalar, sade.vurgu);
       const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
@@ -2441,18 +2571,23 @@
       durumYaz(`Rapor indirildi.\n${n.eslesen} proje eşleşti; eşleşmeyen ${n.crmYalniz} CRM projesi ve ${n.katipYalniz} Katip sicili "Eşleşmedi" sayfasında.\nKatip'te ataması olmayan gerekli rol: ${n.n1} · Ataması düşmüş: ${n.n2} · Sonlanan sözleşme: ${n.n3} · Çalışan sayısı sıfır: ${n.n4}` +
         `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP)` +
         (n.bolge && n.bolge.alanVar ? `\nBölge "${bolgeAn}": ${n.bolge.ic} proje raporda` + (n.bolge.bos ? `, alanı boş ${n.bolge.bos} (sarı)` : "") + "." : n.bolge ? "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılmadı. Önbelleği yenileyip CRM'i yeniden okuyun." : "") +
+        (n.coklu && n.coklu.sicil ? `\nÇoklu atama: ${n.coklu.sicil} işyerinde aynı rolde birden fazla devam eden sözleşme ("Çoklu Atama" sayfası).`
+          : n.coklu && !n.coklu.kaynak ? "\nÇoklu atama denetlenemedi: Otomasyon Excel'i her rolde tek kişi gösterir. Katip › İSG Hizmet Sözleşmeleri › Devam Eden dışa aktarımını da seçin." : "") +
         (n.uyusmaz ? `\nKatip–CRM uyuşmazlığı (isim ve süre): ${n.uyusmaz} satır, ${n.uyusmazKirmizi} tanesi kırmızı ("Uyuşmazlıklar" sayfası).` : "") +
         (uyarilar.length ? "\n\nUyarı: " + uyarilar.join("\n") : ""));
       indirLinki();
     } catch (e) { durumYaz("Hata: " + e.message + "\nBu mesajı bana iletin."); }
+    raporSuruyor = false; tazeDurdur = false;
+    $("rapor").textContent = RAPOR_ETIKET;
     $("rapor").disabled = false;
   };
 
-  let cekL = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v.liste : null; } catch (e) { return null; } })();
-  if (cekL && cekL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${cekL.filter(x => x.cek).length} çekilecek satır hazır.`; }
+  const cekKayit = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v : null; } catch (e) { return null; } })();
+  let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [];
+  if ((cekL && cekL.length) || cokL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil hazır.`; }
   $("cekkopya").onclick = async () => {
-    if (!cekL || !cekL.length) { durumYaz("Önce raporu alın."); return; }
-    const metin = cekMetni(cekL, bugun);
+    if ((!cekL || !cekL.length) && !cokL.length) { durumYaz("Önce raporu alın."); return; }
+    const metin = cekMetni(cekL || [], bugun, cokL);
     try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
     catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
   };

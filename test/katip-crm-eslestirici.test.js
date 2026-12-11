@@ -211,6 +211,51 @@ t("Katip İSG Hizmet Sözleşmeleri dışa aktarımı: sicil başına çalışan
   const r2 = C.raporHazirla([pr(142, S(42))], ka, { tarih: "2026-12-11", hizmet: hz });
   assert.match(r2.sayfalar.find(x => x.ad === "Süre Kontrolü").satirlar.find(x => x[4] === S(42))[0], /otomatik onay izni yok/);
 });
+t("Sözleşme başlangıcı Katip'ten; aynı rolde birden fazla devam eden sözleşme Çoklu Atama'da, CRM'deki kişi olmayan kırmızı", () => {
+  if (!DEN) return;
+  // Katip Otomasyonu "Atama Durumu" kolon adları (gerçek dosyadaki gibi); uydurma veri, T.C. kolonları uydurma.
+  const OB = ["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Çalışan Sayısı", "Hizmet Alan İşyeri Tehlike Sınıfı",
+    "İGU", "İGU Çalışma Süresi", "İGU Sözleşme Başlangıç Tarihi", "İGU TCKN", "İH", "İH Çalışma Süresi", "İH Sözleşme Başlangıç Tarihi", "İH TCKN",
+    "DSP", "DSP Çalışma Süresi", "DSP Sözleşme Başlangıç Tarihi", "DSP TCKN"];
+  const esl = C.kolonEsle(OB, C.KATIP_ALANLAR);
+  assert.deepStrictEqual([esl.igu_bas, esl.ih_bas, esl.dsp_bas, esl.igu_kisi, esl.igu_sure], [6, 10, 14, 4, 5]);
+  const tc = "99999999990";
+  const ka = C.katipKayitlari([
+    ["ÖRNEK 51", S(51), 15, "Tehlikeli", "Yeni Uzman", 150, new Date(Date.UTC(2026, 10, 3)), tc, "Hekim Bir", 50, "2025-01-15", tc, "", "", "", ""],
+    ["ÖRNEK 51", S(51), 15, "Tehlikeli", "Eski Uzman", 150, "02.02.2024 00:00:00", tc, "", "", "", "", "", "", "", ""],
+    ["ÖRNEK 52", S(52), 15, "Tehlikeli", "Uzman Üç", 150, 45600, tc, "", "", "", "", "", "", "", ""]], esl, { basliklar: OB });
+  const k51 = ka.kayitlar.find(k => k.sicil === S(51));
+  assert.deepStrictEqual(k51.roller.igu.map(g => g.bas), ["03.11.2026", "02.02.2024"]);
+  assert.strictEqual(k51.roller.ih[0].bas, "15.01.2025");
+  assert.strictEqual(ka.kayitlar.find(k => k.sicil === S(52)).roller.igu[0].bas, "04.11.2024", "Excel seri sayısı tarihe çevrilir");
+  const pr = (id, sc, uz) => C.crmKaydi(crmProje(id, sc, { "Proje Türü": "OSGB", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "15", "Atanan Uzman": uz }));
+  const r = C.raporHazirla([pr(151, S(51), "Yeni Uzman"), pr(152, S(52), "Uzman Üç")], ka, { tarih: "2026-12-11" });
+  const uz = r.sayfalar.find(x => x.ad === "Uzman").satirlar;
+  const bi = uz[0].indexOf("Katip sözleşme başlangıcı");
+  assert.ok(bi > 0); assert.strictEqual(uz.find(x => x[4] === S(52))[bi], "04.11.2024");
+  const ca = r.sayfalar.find(x => x.ad === "Çoklu Atama").satirlar;
+  assert.strictEqual(ca.length, 3, "yalnız 51'in iki uzmanı; 52 tek uzman");
+  const eski = ca.find(x => x[5] === "Eski Uzman"), yeni = ca.find(x => x[5] === "Yeni Uzman");
+  assert.match(eski[11], /eski atama olabilir/); assert.strictEqual(eski[7], "02.02.2024"); assert.strictEqual(eski[10], "Yeni Uzman");
+  assert.match(yeni[11], /^CRM'deki kişi/);
+  const ei = ca.indexOf(eski);
+  assert.ok((r.vurgu["Çoklu Atama"] || []).some(v => v[0] === ei && v[2] === "kirmizi"));
+  assert.deepStrictEqual([r.sayilar.coklu.sicil, r.sayilar.coklu.igu], [1, 1]);
+  const sd = C.sadelestir(r);
+  assert.ok(sd.sayfalar.find(x => x.ad === "Özet").satirlar.some(x => x[0] === "Çoklu atama" && /1 işyerinde/.test(x[1])));
+  assert.ok(!JSON.stringify(sd).includes(tc), "T.C. rapora geçmez");
+  // İSG Hizmet Sözleşmeleri dışa aktarımı yüklendiyse tam liste ve sözleşme ID oradan gelir; sonlanmış sözleşme sayılmaz.
+  const HB = ["Sözleşme Süreç ID", "Sözleşme ID", "Otomatik Güncelleme Onay İzni Var Mı", "Görevlendirilen Kişi Ad Soyad", "Görevlendirilen Kişi Sertifika Tipi",
+    "Çalışma Süresi", "Hizmet Alan İşyeri SGK/DETSİS No", "Sözleşme Başlangıç Tarihi", "Sözleşme Statü", "Sözleşme Onay Durumu"];
+  const hz = C.hizmetSozlesmeOku([{ ad: "Devam Eden", aoa: [HB,
+    ["p1", "ID71", "Evet", "Hekim Bir", "İşyeri Hekimi", 50, S(52), "01.03.2025", "Devam Ediyor", "Onaylandı"],
+    ["p2", "ID72", "Evet", "Hekim İki", "İşyeri Hekimi", 50, S(52), "05.12.2026", "Devam Ediyor", "Onay Bekleniyor"],
+    ["p3", "ID73", "Evet", "Hekim Üç", "İşyeri Hekimi", 50, S(52), "01.01.2023", "Sonlandırıldı", "Onaylandı"]] }]);
+  const r2 = C.raporHazirla([pr(152, S(52), "Uzman Üç")], ka, { tarih: "2026-12-11", hizmet: hz });
+  const ca2 = r2.sayfalar.find(x => x.ad === "Çoklu Atama").satirlar.filter(x => x[0] === "Hekim");
+  assert.deepStrictEqual(ca2.map(x => [x[5], x[9], x[7]]), [["Hekim Bir", "ID71", "01.03.2025"], ["Hekim İki", "ID72", "05.12.2026"]]);
+  assert.match(ca2[0][11], /CRM'de bu rolde kişi yok/);
+});
 t("Katip içi aşağı çekme listesi: rapordan çekilecekler ve onay izni olmayanlar, pano metni, satır eşleme", () => {
   if (!DEN) return;
   const pr = (id, sc) => C.crmKaydi(crmProje(id, sc, { "Proje Türü": "İş Güvenliği Uzmanı", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "15" }));
@@ -624,7 +669,9 @@ if (!process.env.KATIP_ANA) {
   });
   t("Sade rapor: 9 sayfa, Özet başta, her renkli sayfada renk açıklaması, T.C. yok", () => {
     const sd = C.sadelestir(rb);
-    assert.deepStrictEqual(sd.sayfalar.map(s => s.ad), ["Özet", "Atanacaklar", "Uyuşmazlıklar", "CRM Uyarıları", "Sözleşme Durumu", "Süre Kontrolü", "Haftalık Kontrol", "Tüm Atamalar", "Eşleşmedi"]);
+    const beklenen = ["Özet", "Atanacaklar", "Uyuşmazlıklar", "CRM Uyarıları", "Sözleşme Durumu", "Süre Kontrolü", "Haftalık Kontrol", "Tüm Atamalar", "Eşleşmedi"];
+    if (sd.sayfalar.some(s => s.ad === "Çoklu Atama")) beklenen.splice(3, 0, "Çoklu Atama");
+    assert.deepStrictEqual(sd.sayfalar.map(s => s.ad), beklenen);
     for (const s of sd.sayfalar) if ((sd.vurgu[s.ad] || []).length) assert.ok(s.lejant && s.lejant.length, s.ad + " sayfasında renk açıklaması yok");
     const ta = sd.sayfalar.find(s => s.ad === "Tüm Atamalar").satirlar;
     assert.strictEqual(ta[0][0], "Rol"); assert.ok(ta.some(r => r[0] === "DSP"));
