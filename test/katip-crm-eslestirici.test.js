@@ -573,7 +573,7 @@ t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a
     // Deneme: Atanacaklar'da yalnız atama bekleyen roller kalır; gereksiz DSP adı CRM Uyarıları'na, CRM'de projesi olmayan kırmızı rol Eşleşmedi'ye gider.
     assert.strictEqual(atS(65).length, 0);
     const cu = r3.sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar;
-    assert.ok(cu.some(r => r[3] === S(65) || String(r[3]).includes(S(65).slice(0, 10)) ? /DSP alanı gereksiz dolu/.test(r[7]) : false), "gereksiz DSP CRM Uyarıları'nda");
+    assert.ok(cu.some(r => r[3] === S(65) || String(r[3]).includes(S(65).slice(0, 10)) ? /(DSP alanı gereksiz dolu|mevzuat bu projede DSP istemiyor)/.test(r[7]) : false), "gereksiz DSP CRM Uyarıları'nda");
     assert.strictEqual(atS(64).length, 0);
     const es = r3.sayfalar.find(s => s.ad === "Eşleşmedi").satirlar;
     assert.ok(es.some(r => /kırmızı \(yok\) gösteriyor/.test(r[6])), "kırmızı rol Eşleşmedi'de");
@@ -753,6 +753,32 @@ if (DEN) {
     assert.ok(!cu.some(x => x[3] === S(92) && x[4] === "Proje SGK Sicil No"), "tedarikçi ili CRM uyarısı değil");
     assert.strictEqual(r.sayilar.tedarikci.proje, 2);
     const oz = C.sadelestir(r).sayfalar[0].satirlar.find(x => x[0] === "Tedarikçi ili"); assert.match(oz[1], /^2 proje hizmet verilen ili Tekirdağ/);
+  });
+}
+
+
+if (DEN) {
+  t("İsim: büyük/küçük harf, Türkçe harf, nokta/tire ve bitişik/ayrı yazım farkı aynı kişi sayılır", () => {
+    assert.ok(C.ayniKisi("AYŞE NUR ÖRNEK", "Ayşenur Örnek"));
+    assert.ok(C.ayniKisi("Ayşenur Örnek", "AYŞE NUR ÖRNEK"));
+    assert.ok(C.ayniKisi("İSMAİL ŞAHİN-ÖRNEK", "ismail sahin ornek"));
+    assert.ok(C.ayniKisi("Ali Han Deneme", "ALİHAN DENEME"));
+    assert.ok(!C.ayniKisi("Ayşe Örnek", "Ayşe Deneme"), "soyadı farklı");
+    assert.ok(!C.ayniKisi("Ali Deneme", "Veli Deneme"), "ad farklı");
+  });
+  t("Uyuşmazlıklar: mevzuat DSP istemiyorsa CRM'deki DSP adı 'Katip'te atama yok' sayılmaz; gizli DSP satırı okunmaz", () => {
+    const hb = ["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Hizmet Alan İşyeri Çalışan Sayısı", "Hizmet Alan İşyeri Tehlike Sınıfı", "İGU", "İGU Çalışma Süresi", "İH", "İH Çalışma Süresi"];
+    const ks = C.katipKayitlari([["AZ A.Ş.", S(81), 3, "Çok Tehlikeli", "AYŞE NUR ÖRNEK", 60, "Hekim Bir", 30],
+      ["ÇOK A.Ş.", S(82), 12, "Çok Tehlikeli", "Uzman İki", 60, "Hekim İki", 30]], C.kolonEsle(hb, C.KATIP_ALANLAR), { basliklar: hb });
+    const p = (pid, sic, n, ek) => C.crmKaydi(Object.assign({ pid, projeNo: "S" + pid, proje: "P" + pid, musteri: "Firma " + pid, bk: 3,
+      alanlar: Object.assign({ "Proje SGK Sicil No-1": sic, "Çalışan Sayısı": String(n), "Proje Tehlike Sınıfı": "Çok Tehlikeli", "Proje Türü": "OSGB", "Atanan Diğer Sağ. Per.": "Dsp Kişi" }, ek) }));
+    const r = C.raporHazirla([p(181, S(81), 3, { "Atanan Uzman": "Ayşenur Örnek", "Atanan Doktor": "Hekim Bir" }), p(182, S(82), 12, { "Atanan Uzman": "Uzman İki", "Atanan Doktor": "Hekim İki" })], ks, { tarih: "2026-12-11" });
+    const su = r.sayfalar.find(s => s.ad === "Uyuşmazlıklar").satirlar;
+    assert.ok(!su.some(x => x[5] === "S181" && x[2] === "DSP"), "3 çalışan: DSP uyuşmazlığı yok");
+    assert.ok(!su.some(x => x[5] === "S181" && x[0] === "Farklı kişi atanmış"), "Ayşe Nur / Ayşenur aynı kişi");
+    assert.ok(su.some(x => x[5] === "S182" && x[2] === "DSP" && x[0] === "Katip'te atama yok"), "12 çalışan: DSP uyuşmazlığı kalır");
+    const g = C.crmKaydi({ pid: 183, projeNo: "S183", bk: 3, gizli: ["Atanan Diğer Sağ. Per."], alanlar: { "Atanan Diğer Sağ. Per.": "Dsp Kişi" } });
+    assert.strictEqual(g.kisi.dsp, ""); assert.ok(g.dspGizli);
   });
 }
 
