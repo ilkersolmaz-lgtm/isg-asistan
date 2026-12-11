@@ -38,6 +38,14 @@ t("kolonEsle: rol kolonları ve genel kolonlar doğru eşlenir, T.C. kolonu eşl
   assert.ok(!Object.values(e).includes(13), "T.C. kolonu hiçbir alana eşlenmemeli");
 });
 
+t("kolonEsle: kayıtlı eşleme uymayan kolonu (Tehlike Sınıfı) çalışan sayısına koymaz; elle seçilen korunur", () => {
+  const b = ["SGK Sicil No", "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri Tehlike Sınıfı"];
+  const e = C.kolonEsle(b, C.KATIP_ALANLAR, { calisan: "Hizmet Alan İşyeri Tehlike Sınıfı" });
+  assert.ok(!(e.calisan >= 0), "çalışan sayısı boş kalmalı");
+  assert.strictEqual(e.tehlike, 2);
+  const e2 = C.kolonEsle(["SGK Sicil No", "Personel adedi"], C.KATIP_ALANLAR, { calisan: "Personel adedi", __elle: ["calisan"] });
+  assert.strictEqual(e2.calisan, 1);
+});
 t("kolonEsle: satır başına bir sözleşme olan düzen", () => {
   const b = ["Sicil No", "Firma Adı", "Çalışan", "Sözleşme Tipi", "Personel Adı Soyadı", "Süre", "Durum"];
   const e = C.kolonEsle(b, C.KATIP_ALANLAR);

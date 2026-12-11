@@ -141,9 +141,12 @@
   function kolonEsle(basliklar, alanlar, kayitli) {
     const N = basliklar.map(norm), esl = {}, kullanildi = new Set();
     if (kayitli) for (const a of alanlar) {
-      // Kayıtlı eşleştirme yalnız o başlık bu dosyada varsa kullanılır.
+      // Kayıtlı eşleştirme yalnız o başlık bu dosyada varsa kullanılır. Elle seçilmemiş (otomatik) kayıt, başlık alanın adına
+      // uymuyorsa kullanılmaz: ör. "Çalışan sayısı"na "Tehlike Sınıfı" kolonu yazılmasın (İlker, 11 Aralık).
       const i = !kayitli[a.k] ? -1 : N.indexOf(norm(kayitli[a.k]));
-      if (i >= 0 && !kullanildi.has(i)) { esl[a.k] = i; kullanildi.add(i); }
+      const elle = Array.isArray(kayitli.__elle) && kayitli.__elle.includes(a.k);
+      const uyar = i >= 0 && a.re.test(N[i]) && !(a.haric && a.haric.test(N[i])) && !(TC.test(N[i]) && a.k !== "tc");
+      if (i >= 0 && !kullanildi.has(i) && (elle || uyar)) { esl[a.k] = i; kullanildi.add(i); }
     }
     const sira = alanlar.slice().sort((x, y) => (/_/.test(y.k) ? 1 : 0) - (/_/.test(x.k) ? 1 : 0));
     // Önce kurallı alanlar (rol etiketli kolonlar), sonra genel alanlar.
@@ -1359,7 +1362,7 @@
       <div class="satir"><label class="ad">CRM görev saati birimi</label><select data-k="birim"><option value="saat">Saat</option><option value="dk">Dakika</option><option value="">Bilinmiyor (süre farkı işaretlenmez)</option></select></div>
       <div class="satir"><button class="d d1" data-k="crm">CRM projelerini oku</button><button class="d d2" data-k="dur" disabled>Durdur</button><span class="not" data-k="crmdurum"></span></div></div>
     <div class="kart"><h3><i>2</i>Katip Excel'i</h3>
-      <div class="not">Katip Otomasyonu › Hizmet Alan İşyerleri İSG Sözleşme Durumu. T.C. kolonları okunmaz.</div>
+      <div class="not">Katip Otomasyonu › 4. Hizmet Alan İşyerleri İSG Sözleşme Durumu › Raporu Oluştur ve İndir. "Atama Durumu" sayfasında çalışan sayısı da vardır. T.C. kolonları okunmaz.</div>
       <div class="satir"><input type="file" data-k="katipdosya" accept=".xlsx,.xls,.csv"></div><div data-k="katipkolon" style="margin-top:8px"></div></div>
     <div class="kart"><h3><i>3</i>Eşleştirme raporu</h3>
       <div class="not">1. ve 2. adım bitince basın; Excel bilgisayarınıza iner.</div>
@@ -1419,10 +1422,14 @@
       ${gerekliUyari || ""}`;
     const oku = () => {
       const e = {}; yer.querySelectorAll("select").forEach(s => { e[s.dataset.alan] = +s.value; });
-      const kay = {}; for (const a of alanlar) kay[a.k] = e[a.k] >= 0 ? basliklar[e[a.k]] : "";
+      const once = jsonOku(depoAnahtar) || {};
+      const kay = { __elle: Array.isArray(once.__elle) ? once.__elle.slice() : [] };
+      for (const a of alanlar) kay[a.k] = e[a.k] >= 0 ? basliklar[e[a.k]] : "";
+      if (elleAlan && !kay.__elle.includes(elleAlan)) kay.__elle.push(elleAlan);
       jsonYaz(depoAnahtar, kay); return e;
     };
-    yer.querySelectorAll("select").forEach(s => { s.onchange = () => oku(); });
+    let elleAlan = "";
+    yer.querySelectorAll("select").forEach(s => { s.onchange = () => { elleAlan = s.dataset.alan; oku(); elleAlan = ""; }; });
     return { bi, basliklar, oku };
   }
 
@@ -1541,7 +1548,10 @@
       const p = kolonPaneli($("katipkolon"), KATIP_ALANLAR, s.aoa, anahtar, A_KOLON + "katip");
       katip = { aoa: s.aoa, renk: s.renk, panel: p, ad: f.name, sayfalar };
       const ek = sayfalar.filter(x => x !== s && /(tamamlanmayan|sifir)/.test(norm(x.ad))).map(x => `"${x.ad}"`);
-      durumYaz(`Katip Excel'i: "${s.ad}" sayfası, ${s.aoa.length - p.bi - 1} satır.${ek.length ? " Ek sayfalar da okunacak: " + ek.join(", ") + "." : ""} Kolonları kontrol edin. T.C. kolonları okunmaz.`);
+      const e0 = p.oku();
+      // Çalışan sayısı kolonu yoksa tahmin yapılmaz; doğru dosyanın hangisi olduğu söylenir (İlker, 11 Aralık).
+      const calisanYok = !(e0.calisan >= 0) ? `\n\nDİKKAT: Bu sayfada çalışan sayısı kolonu yok, çalışan sayısı karşılaştırması ve süre hesabı yapılamaz. Doğru dosya: Katip Otomasyonu › 4. Hizmet Alan İşyerleri İSG Sözleşme Durumu › Raporu Oluştur ve İndir. O dosyanın "Atama Durumu" sayfasında "Hizmet Alan İşyeri Çalışan Sayısı" kolonu vardır. Kolon dosyada başka adla varsa listeden elle seçin.` : "";
+      durumYaz(`Katip Excel'i: "${s.ad}" sayfası, ${s.aoa.length - p.bi - 1} satır.${ek.length ? " Ek sayfalar da okunacak: " + ek.join(", ") + "." : ""} Kolonları kontrol edin. T.C. kolonları okunmaz.` + calisanYok);
     } catch (err) { durumYaz("Hata: " + err.message); katip = null; }
     hazirMi();
   };
