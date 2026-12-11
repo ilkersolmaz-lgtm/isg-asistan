@@ -407,7 +407,7 @@ t("CRM Uyarıları: boş Proje Türü, çalışan farkı ve Katip'te olmayan sic
   assert.ok(cu.some(r => r[1] === "P98" && r[4] === "Çalışan Sayısı" && r[5] === 18 && r[6] === 20));
   assert.ok(cu.some(r => r[1] === "P99" && /Katip Excel'inde yok/.test(r[7])));
 });
-t("Bölge: Hizmet Kapsam Alanı'nda NAZTEKNİK geçen ve boş olanlar ana raporda, diğerleri Diğer Bölgeler sayfasında", () => {
+t("Bölge: Hizmet Kapsam Alanı'nda NAZTEKNİK geçen ve boş olanlar ana raporda, başka bölge rapora alınmaz", () => {
   const bol = (id, v) => { const c = crm3.find(x => x.pid === "P" + id) || crm3[0]; return Object.assign({}, c, { bolge: v, bolgeEtiket: "Hizmet Kapsam Alanı" }); };
   assert.strictEqual(C.bolgeDurumu({ bolge: "Naztekni̇k Bölgesi" }, "NAZTEKNİK"), "ic");
   assert.strictEqual(C.bolgeDurumu({ bolge: "NAZTEKNIK BOLGESI" }, "naztekni̇k"), "ic");
@@ -416,13 +416,15 @@ t("Bölge: Hizmet Kapsam Alanı'nda NAZTEKNİK geçen ve boş olanlar ana rapord
   assert.strictEqual(C.bolgeDurumu({ bolge: "" }, "NAZTEKNİK"), "bos");
   const liste = crm3.map((c, i) => Object.assign({}, c, { bolgeEtiket: "Hizmet Kapsam Alanı", bolge: c.sicil === S(67) ? "Uydurma Bölge" : c.sicil === S(62) ? "" : "NAZTEKNİK BÖLGESİ" }));
   const r = C.raporHazirla(liste, ks3, { tarih: "2026-12-11", bolge: "NAZTEKNİK" });
-  assert.deepStrictEqual(r.sayfalar.slice(0, 3).map(s => s.ad), ["Özet", "Atanacaklar", "Diğer Bölgeler"]);
-  const ana = r.sayfalar[1].satirlar, dis = r.sayfalar[2].satirlar;
-  assert.ok(!ana.some(x => x[2] === S(67)), "diğer bölge ana sayfada yok");
-  assert.ok(dis.some(x => x[2] === S(67) && x[0] === "Atanacak" && x[x.length - 2] === "Uydurma Bölge"));
+  assert.deepStrictEqual(r.sayfalar.slice(0, 2).map(s => s.ad), ["Özet", "Atanacaklar"]);
+  assert.ok(!r.sayfalar.some(s => s.ad === "Diğer Bölgeler"), "ayrı bölge sayfası yok");
+  const ana = r.sayfalar[1].satirlar;
+  assert.ok(!ana.some(x => x[2] === S(67)), "başka bölge Atanacaklar'da yok");
   const bos = ana.find(x => x[2] === S(62)); assert.match(bos[bos.length - 2], /Boş/);
-  assert.strictEqual(r.sayilar.bolge.dis, 1); assert.strictEqual(r.sayilar.digerAtanacak.firma, 1); assert.strictEqual(r.sayilar.atanacak.bolgeBos, 1);
-  assert.ok(r.sayfalar[0].satirlar.some(x => x[0] === "Diğer bölgeler" && /1 proje/.test(x[1])));
+  assert.strictEqual(r.sayilar.bolge.dis, 1); assert.strictEqual(r.sayilar.atanacak.bolgeBos, 1);
+  assert.ok(r.sayfalar[0].satirlar.some(x => x[0] === "Bölge (Hizmet Kapsam Alanı)" && /Başka bölgedeki 1 proje rapora alınmadı/.test(x[1])));
+  const hepsi = C.raporHazirla(liste, ks3, { tarih: "2026-12-11", bolge: "" });
+  assert.ok(hepsi.sayfalar[1].satirlar.some(x => x[2] === S(67)), "bölge boşsa tümü raporda");
   const yok = C.raporHazirla(crm3, ks3, { tarih: "2026-12-11", bolge: "NAZTEKNİK" });
   assert.ok(yok.sayfalar[0].satirlar.some(x => /bulunamadı/.test(x[1]))); assert.ok(!yok.sayfalar.some(s => s.ad === "Diğer Bölgeler"));
   assert.strictEqual(C.crmKaydi({ pid: "1", alanlar: { "Hizmet Kapsam Alanı": "NAZTEKNİK BÖLGESİ" } }).bolge, "NAZTEKNİK BÖLGESİ");
