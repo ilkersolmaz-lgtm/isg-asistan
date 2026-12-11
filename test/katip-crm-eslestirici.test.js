@@ -188,6 +188,12 @@ t("Atama süzgeci: Atanacak ve listeden çıkar satırları", () => {
   assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(2) && r[5] === "Hekim"));
   assert.ok(a.some(r => /Listeden çıkar/.test(r[0]) && r[4] === S(9)));
 });
+t("Atama süzgeci: sonlanan sözleşmeli rol yeniden atama olarak işaretlenir", () => {
+  const k2 = JSON.parse(JSON.stringify(katip.kayitlar)); const x = k2.find(k => k.sicil === S(3)); x.calisan = 5;
+  const r = C.raporHazirla(crm, { kayitlar: k2, sorunlu: [] }, { tarih: "2026-12-11" });
+  const a = r.sayfalar.find(s => s.ad === "Atama Süzgeci").satirlar;
+  assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(3) && r[5] === "Hekim" && /sonlanan sözleşme var.*yeniden atama/.test(r[8])));
+});
 t("Atama süzgeci: çalışan sayısı 0 olan firmaya atama önerilmez, ayrı satırda gösterilir", () => {
   const a = sayfa("Atama Süzgeci");
   assert.ok(!a.some(r => r[0] === "Atanacak" && r[4] === S(3)));

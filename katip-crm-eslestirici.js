@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.7";
+  const SURUM = "0.8";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -497,7 +497,12 @@
       const ger = gerekliRoller(c, k.calisan, K);
       for (const r of ROLLER) {
         const var_ = rolVar(k, r);
-        if (ger[r] && !var_) azS.push([1, "Atanacak", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r] || "CRM'de isim yok", k.calisan, ger.kaynak + ": " + (c.atamaTuru || c.projeTuru)]);
+        if (ger[r] && !var_) {
+          // Sözleşmesi sonlanmış (ör. belirlenen sürede onaylanmadığı için) rol yeniden atama adayıdır.
+          const son = k.sonlanan.filter(x => x.rol === r || !x.rol);
+          const sonNot = son.length ? ". Bu rolde sonlanan sözleşme var" + (son.some(x => /onay/.test(norm(x.durum + " " + x.neden))) ? " (onaylanmadığı için)" : "") + ": yeniden atama" : "";
+          azS.push([1, "Atanacak", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r] || "CRM'de isim yok", k.calisan, ger.kaynak + ": " + (c.atamaTuru || c.projeTuru) + sonNot]);
+        }
         else if (!ger[r] && var_) azS.push([2, "Hizmet alınmıyor görünüyor ama Katip'te atama var", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r], k.calisan, (ger.kaynak || "CRM") + ": " + (c.atamaTuru || c.projeTuru || "boş")]);
       }
     }
