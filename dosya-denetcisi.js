@@ -9,7 +9,63 @@
   if (window.__dosyaDenetcisi) { window.__dosyaDenetcisi.goster(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("CRM Dosya Denetçisi yalnızca MyBasicCRM içinde çalışır."); return; }
 
-  const SURUM = "1.0";
+  // ---------- ayrı pencere (CRM sekmesi serbest kalsın, tarama arkada sürsün) ----------
+  const PENCERE = "dosyaDenetcisiPencere";
+  const kaynak = (document.currentScript && document.currentScript.src) || window.__denetciSrc || "";
+  if (kaynak) window.__denetciSrc = kaynak;
+  if (window.name !== PENCERE && !window.__denetciBuSekme && kaynak) {
+    const eski = document.getElementById("denetci-secim");
+    if (eski) { eski.style.display = "block"; return; }
+    const sec = document.createElement("div"); sec.id = "denetci-secim";
+    sec.style.cssText = "position:fixed;z-index:2147483647;top:60px;right:16px;max-width:390px;background:#fff;color:#1f2933;border:2px solid #1f3a5f;border-radius:10px;padding:12px 14px;font:14px/1.4 Roboto,Arial,sans-serif;box-shadow:0 10px 40px rgba(0,0,0,.25)";
+    const bs = "border:0;border-radius:6px;padding:7px 11px;margin:0 6px 6px 0;cursor:pointer;font-weight:600";
+    sec.innerHTML = `<b>CRM Dosya Denetçisi</b>
+      <div style="margin:6px 0 10px">Ayrı pencerede açarsanız bu sekmede CRM'de rahatça gezinebilirsiniz. O pencere arkada kalsa da tarama devam eder.</div>
+      <div><button data-s="ayri" style="${bs};background:#1f3a5f;color:#fff">Ayrı pencerede aç (önerilir)</button><button data-s="burada" style="${bs};background:#eef1f5">Bu sekmede çalıştır</button></div>
+      <div data-s="izle" style="margin-top:4px;color:#3e4c59"></div>
+      <div data-s="izbtn" style="display:none;margin-top:6px"><button data-s="goster" style="${bs};background:#eef1f5">Pencereyi öne getir</button><button data-s="gizle" style="${bs};background:#eef1f5">Bu kutuyu gizle</button></div>`;
+    document.body.appendChild(sec);
+    const q = k => sec.querySelector(`[data-s="${k}"]`);
+    let pencere = null, izSayac = null;
+    const izlemeBaslat = w => {
+      pencere = w; q("izbtn").style.display = "block"; if (izSayac) clearInterval(izSayac);
+      const yaz = () => {
+        try {
+          if (w.closed) { q("izle").textContent = "Denetçi penceresi kapalı. Yeniden açmak için düğmeye basın."; q("izbtn").style.display = "none"; clearInterval(izSayac); return; }
+          q("izle").textContent = "Denetçi penceresi: " + (w.document.title || "yükleniyor…");
+        } catch (e) { q("izle").textContent = "Denetçi penceresi yükleniyor…"; }
+      };
+      yaz(); izSayac = setInterval(yaz, 5000);
+    };
+    q("ayri").onclick = () => {
+      let w = null; try { w = window.open("", PENCERE, "width=900,height=800"); } catch (e) {}
+      if (!w) { q("izle").textContent = "Tarayıcı açılır pencereyi engelledi. Adres çubuğunun sağındaki engelleme simgesinden bu siteye izin verip tekrar basın."; return; }
+      let hazir = false, bos = false;
+      try { hazir = !!w.__dosyaDenetcisi; bos = w.location.href === "about:blank"; } catch (e) {}
+      if (!hazir) {
+        if (bos) { try { w.location.href = location.href; } catch (e) {} }
+        const t0 = Date.now();
+        const iv = setInterval(() => {
+          try {
+            if (w.closed || Date.now() - t0 > 90000) { clearInterval(iv); return; }
+            const d = w.document;
+            if (w.location.href !== "about:blank" && d.readyState === "complete" && d.body && !w.__dosyaDenetcisi && !w.__denetciEnjekte) {
+              w.__denetciEnjekte = 1; const sc = d.createElement("script"); sc.src = kaynak; d.documentElement.appendChild(sc); clearInterval(iv);
+            }
+          } catch (e) {}
+        }, 500);
+      }
+      try { w.focus(); } catch (e) {}
+      izlemeBaslat(w);
+    };
+    q("burada").onclick = () => { window.__denetciBuSekme = 1; sec.remove(); const sc = document.createElement("script"); sc.src = kaynak; document.documentElement.appendChild(sc); };
+    q("goster").onclick = () => { try { pencere && pencere.focus(); } catch (e) {} };
+    q("gizle").onclick = () => { sec.style.display = "none"; };
+    return;
+  }
+  const saat = () => new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+
+  const SURUM = "1.1";
   const ESZAMANLI = 4;                 // aynı anda açılan proje sayısı
   const ONBELLEK_SAAT = 20;            // bu süreden yeni taranan proje tekrar indirilmez
   const OB_ANAHTAR = "dosyaDenetcisi_v1";
@@ -167,7 +223,7 @@
   <div data-k="tablo" style="overflow:auto;padding:0 14px 12px"></div>`;
   document.body.appendChild(kutu);
   const $ = k => kutu.querySelector(`[data-k="${k}"]`);
-  const durumYaz = m => { $("durum").textContent = m; document.title = "⏳ " + m; };
+  const durumYaz = m => { $("durum").textContent = m; document.title = "⏳ " + m + " · " + saat(); };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   $("uzman").value = localStorage.getItem(OB_ANAHTAR + "_uzman") || "";
 
@@ -196,6 +252,8 @@
     const uzmanFiltre = norm($("uzman").value); localStorage.setItem(OB_ANAHTAR + "_uzman", $("uzman").value);
     const kapsamDahil = $("kapsam").checked, yeniden = $("yeniden").checked;
     const ob = obOku(), simdi = Date.now();
+    let kilitBirak = () => {};
+    try { if (navigator.locks) navigator.locks.request("dosya-denetcisi-" + simdi, () => new Promise(r => { kilitBirak = r; })); } catch (e) {}
     try {
       const ids = await projeListesi(() => durdur);
       if (!ids.length) throw new Error("Proje listesi boş geldi. Sipariş / Proje sayfasını bir kez açıp tekrar deneyin.");
@@ -225,9 +283,10 @@
       obYaz(ob);
       ciz(bitti - atlandi, kuralsizTum.size);
       durumYaz((durdur ? "Durduruldu" : "Bitti") + `: ${bitti}/${ids.length} proje okundu, ${bitti - atlandi} proje denetlendi, ${satirlar.length} bulgu.`);
-      document.title = (durdur ? "⏸ " : "✅ ") + "Dosya denetimi";
-      setTimeout(() => { document.title = baslikEski; }, 15000);
-    } catch (e) { durumYaz("Hata: " + e.message); }
+      document.title = (durdur ? "⏸ Dosya denetimi durduruldu · " : "✅ Dosya denetimi bitti · ") + saat();
+      if (window.name !== PENCERE) setTimeout(() => { document.title = baslikEski; }, 15000);
+    } catch (e) { durumYaz("Hata: " + e.message); document.title = "⚠️ Dosya denetimi hata · " + saat(); }
+    kilitBirak();
     calisiyor = false; $("basla").disabled = false; $("dur").disabled = true; $("indir").disabled = !satirlar.length;
   }
 
