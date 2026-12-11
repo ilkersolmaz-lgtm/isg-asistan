@@ -25,9 +25,12 @@
     notlar: []
   };
 
-  const norm = s => String(s == null ? "" : s).toLocaleLowerCase("tr").replace(/ı/g, "i").replace(/ğ/g, "g").replace(/ü/g, "u")
+  const normHam = s => String(s == null ? "" : s).toLocaleLowerCase("tr").replace(/ı/g, "i").replace(/ğ/g, "g").replace(/ü/g, "u")
     .replace(/ş/g, "s").replace(/ö/g, "o").replace(/ç/g, "c").replace(/i̇/g, "i").normalize("NFD").replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  // Büyük listelerde (1600+ proje) aynı metin defalarca normalleşir; sonuç saklanır (rapor süresi ~10 kat kısalır).
+  const NORM_ON = new Map();
+  const norm = s => { const k = s == null ? "" : String(s); let v = NORM_ON.get(k); if (v === undefined) { v = normHam(k); if (NORM_ON.size > 200000) NORM_ON.clear(); NORM_ON.set(k, v); } return v; };
   const ROLLER = ["igu", "ih", "dsp"];
   const ROL_AD = { igu: "Uzman", ih: "Hekim", dsp: "DSP" };
 
@@ -1170,6 +1173,7 @@
     const buf = await wb.xlsx.writeBuffer();
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     a.download = dosyaAdi; document.body.appendChild(a); a.click(); a.remove();
+    if (typeof window !== "undefined") window.__katipSonDosya = { url: a.href, ad: dosyaAdi };
   }
 
   // ---------- kurallar (M9) ----------
@@ -1220,7 +1224,13 @@
   document.body.appendChild(kutu);
   const $ = k => kutu.querySelector(`[data-k="${k}"]`);
   try { $("birim").value = localStorage.getItem(A_BIRIM) || "saat"; $("bolge").value = localStorage.getItem(A_BOLGE) || BOLGE_VARSAYILAN; } catch (e) { /* tarayıcı alanı kapalı */ }
-  const durumYaz = t => { $("durum").textContent = t; };
+  const durumYaz = t => { const h = /^Hata/.test(t); $("durum").textContent = t; $("durum").style.background = h ? "#fdecea" : "#f1f4f8"; $("durum").style.color = h ? "#a3322a" : ""; };
+  // Tarayıcı otomatik indirmeyi engellerse dosya bu bağlantıdan alınır.
+  const indirLinki = () => {
+    const d = window.__katipSonDosya; if (!d) return;
+    const a = document.createElement("a"); a.href = d.url; a.download = d.ad; a.textContent = `İnmediyse tıklayın: ${d.ad}`;
+    a.style.cssText = "display:block;margin-top:6px;color:#1f3a5f;font-weight:bold"; $("durum").appendChild(a);
+  };
   $("kapat").onclick = () => { kutu.style.display = "none"; };
 
   let crm = null, katip = null, pers = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR;
@@ -1361,6 +1371,7 @@
   };
   $("gruprapor").onclick = async () => {
     if (eksikAdim()) { durumYaz(eksikAdim()); return; }
+    durumYaz("Firma raporu hazırlanıyor…");
     try {
       const adlar = $("grupad").value.split(",").map(x => x.trim()).filter(Boolean);
       if (!adlar.length) throw new Error("Firma adı yazın");
@@ -1371,11 +1382,15 @@
       const dosyaAd = norm(adlar[0]).toUpperCase().replace(/[^A-Z0-9]+/g, "_");
       await excelYaz(`${bugun} ${dosyaAd}_FIRMALAR_Katip_Guncel.xlsx`, r.sayfalar, r.vurgu);
       durumYaz(`${adlar[0]} raporu indirildi: ${r.sayfalar.length - 1} şantiye. İşaretli satırların nedeni AÇIKLAMA kolonunda.`);
+      indirLinki();
     } catch (e) { durumYaz("Hata: " + e.message); }
   };
 
   $("rapor").onclick = async () => {
     if (eksikAdim()) { durumYaz(eksikAdim()); return; }
+    durumYaz("Rapor hazırlanıyor… (büyük dosyada birkaç saniye sürer)");
+    $("rapor").disabled = true;
+    await new Promise(r => setTimeout(r, 30));
     try {
       const { esl, ks } = katipHazirla();
       const roleKolon = ks.satirlarModu || ["igu_kisi", "ih_kisi", "dsp_kisi"].some(k => esl[k] >= 0);
@@ -1396,7 +1411,9 @@
         `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP), kontrol et: ${n.atanacak.kontrol}` +
         (n.bolge && n.bolge.alanVar ? `\nBölge "${bolgeAn}": ${n.bolge.ic} proje ana raporda, alanı boş ${n.bolge.bos} (sarı). Diğer bölgeler: ${n.bolge.dis} proje` + (n.digerAtanacak ? `, ${n.digerAtanacak.firma} firmaya atama gerekiyor ("Diğer Bölgeler" sayfası)` : "") : n.bolge ? "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılmadı. Önbelleği yenileyip CRM'i yeniden okuyun." : "") +
         (uyarilar.length ? "\n\nUyarı: " + uyarilar.join("\n") : ""));
-    } catch (e) { durumYaz("Hata: " + e.message); }
+      indirLinki();
+    } catch (e) { durumYaz("Hata: " + e.message + "\nBu mesajı bana iletin."); }
+    $("rapor").disabled = false;
   };
 
   $("persdosya").onchange = async e => {
