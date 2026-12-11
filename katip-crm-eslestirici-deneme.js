@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.17-deneme";
+  const SURUM = "0.18-deneme";
   const SICIL_UZUNLUK = 26;
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
@@ -598,8 +598,10 @@
     }
     for (const k of E.katipYalniz) {
       const ozet = ROLLER.filter(r => rolVar(k, r)).map(r => ROL_AD[r] + ": " + (rolKisi(k, r) || "?")).join(" · ");
+      const kir = k.calisan === 0 ? [] : ROLLER.filter(r => (k.kirmizi || {})[r] && !rolVar(k, r));
       es.push(["Katip'te var, CRM'de aktif proje yok", "", k.firma, "", "", k.sicilHam || k.sicil,
-        (k.sicilSorun ? "Katip sicili: " + k.sicilSorun + ". " : "") + (ozet ? "Katip'te atama: " + ozet : "Katip'te atama yok"), sicilOnerisi(k.sicil, crmList.filter(c => c.sicil), k.firma)]);
+        (k.sicilSorun ? "Katip sicili: " + k.sicilSorun + ". " : "") + (ozet ? "Katip'te atama: " + ozet : "Katip'te atama yok") +
+        (kir.length ? `. Katip ${kir.map(r => ROL_AD[r]).join(" ve ")} sözleşmesini kırmızı (yok) gösteriyor: CRM'de projeyi ya da sicili kontrol edin` : ""), sicilOnerisi(k.sicil, crmList.filter(c => c.sicil), k.firma)]);
     }
     sayfalar.push({ ad: "Eşleşmedi", satirlar: es });
 
@@ -833,9 +835,11 @@
         if (eksikB.length) bayiDisi.push({ c, k, eksik: eksikB });
         continue;
       }
-      if (!c.sicil || c.sicilSorun) { ekle(3, "Kontrol et", null, c, [], "", "CRM sicili okunamadı: " + (c.sicilSorun || "boş") + ". Sicili düzeltin (CRM Uyarıları)"); continue; }
+      // Atanacaklar'da yalnız gerçekten atama bekleyen roller kalır (İlker, 11 Aralık: "kontrol et listesi hepsi uzun zamandır
+      // atamaları devam eden yerler"). Sicili okunamayan ya da Proje Türü boş projeler yalnız CRM Uyarıları'nda görünür.
+      if (!c.sicil || c.sicilSorun) continue;
       const ger = gerekliRoller(c, n, K, k && k.tehlike);
-      if (!ger.kaynak && !ger.dsp) { ekle(3, "Kontrol et", k, c, [], "", "CRM'de Proje Türü boş: hangi rolün gerektiği bilinmiyor. Proje Türünü seçin"); continue; }
+      if (!ger.kaynak && !ger.dsp) continue;
       if (!k) {
         const roller = ROLLER.filter(r => ger[r]);
         const oneri = sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje);
@@ -844,11 +848,7 @@
         continue;
       }
       let eksik = ROLLER.filter(r => ger[r] && !rolVar(k, r));
-      // CRM'de DSP adı yazılı ama mevzuat DSP istemiyor ve Katip'te DSP yok: atanacak sayılmaz, sorulur.
-      const sinifA = (c.tehlike === "cok" ? "cok" : "") || k.tehlike || c.tehlike;
-      if (c.kisi.dsp && !ger.dsp && !rolVar(k, "dsp")) {
-        ekle(3, "Kontrol et", k, c, ["dsp"], "", `CRM'de DSP olarak ${c.kisi.dsp} yazıyor ama Katip'te DSP yok ve mevzuat DSP istemiyor (${TEHLIKE_AD[sinifA] || "sınıf yok"}, ${n == null ? "çalışan sayısı yok" : n + " çalışan"}; DSP yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir). CRM'deki DSP adını kontrol edin`);
-      }
+      // CRM'de DSP adı yazılı ama mevzuat DSP istemiyor: atama beklenmez, CRM Uyarıları'nda "DSP alanı gereksiz dolu" olarak çıkar.
       if (eksik.length) {
         const bs = eksik.map(r => bosSure(k, r));
         const ne = new Set(bs).size === 1 ? bs[0] : eksik.map((r, i) => ROL_AD[r] + ": " + bs[i]).join(" · ");
@@ -858,14 +858,8 @@
           (crmAd.length ? crmAd.join(", ") + " yazıyor; Katip'te atanmamış ya da düşmüş, CRM'i de kontrol edin." : ""));
       }
       // Katip kırmızı gösteriyor ama CRM bu rolü istemiyor: yalnız DSP için sor (Katip DSP'yi yalnız gerekince kırmızı yapar).
-      if ((k.kirmizi || {}).dsp && !ger.dsp && !rolVar(k, "dsp")) ekle(3, "Kontrol et", k, c, ["dsp"], "", "Katip DSP'yi kırmızı gösteriyor ama bu proje için DSP gerekmiyor (hekim hizmeti yok ya da mevzuat şartı yok). Proje Türünü kontrol edin");
     }
-    for (const k of katipList) {
-      if (crmGoruldu.has(k.sicil) || k.calisan === 0 || k.yalnizEkSayfa) continue;
-      const kir = ROLLER.filter(r => (k.kirmizi || {})[r] && !rolVar(k, r));
-      if (!kir.length) continue;
-      ekle(4, "Kontrol et", k, null, kir, "", "Katip'te kırmızı rol var ama CRM'de bu sicille aktif proje yok: hangi hizmeti aldığı bilinmiyor. CRM'de projeyi ya da sicili kontrol edin");
-    }
+    // Katip'te kırmızı rol olup CRM'de aktif projesi olmayan siciller Atanacaklar'a girmez; Eşleşmedi sayfasında "kırmızı rol" notuyla görünür.
     atS.sort((a, b) => a.sira - b.sira || String(a.satir[1]).localeCompare(String(b.satir[1]), "tr"));
     for (const x of atS) {
       at.push(x.satir); const i = at.length - 1;
@@ -977,6 +971,10 @@
         const od = onayDurumu(c, k, r);
         if (ger[r] && r !== "dsp" && !c.kisi[r]) uy(c, r === "igu" ? "Atanan Uzman" : "Atanan Doktor", c.ham[r], rolKisi(k, r), "Atanan kişiyi yazın (" + (ger.kaynak || "kural") + " bu rolü gerektiriyor)");
         if (ger[r] && r !== "dsp" && c.kisi[r] && c.sureEtiket[r] && c.sure[r] == null) uy(c, c.sureEtiket[r], "", rolSure(k, r), "Görev saatini girin");
+        if (r === "dsp" && c.kisi.dsp && !ger.dsp && !(k && rolVar(k, "dsp"))) {
+          const sinifU = (c.tehlike === "cok" ? "cok" : "") || (k && k.tehlike) || c.tehlike;
+          uy(c, "Atanan Diğer Sağ. Per.", c.kisi.dsp, "DSP yok", `DSP alanı gereksiz dolu: mevzuat bu projede DSP istemiyor (${TEHLIKE_AD[sinifU] || "sınıf yok"}, ${n == null ? "çalışan sayısı yok" : n + " çalışan"}; DSP yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir). DSP adını CRM'den kaldırın`);
+        }
         if (r === "dsp" && od.ds === "aktif" && !c.kisi.dsp) uy(c, "Atanan Diğer Sağ. Per.", c.ham.dsp || "boş", rolKisi(k, "dsp") || od.metin, "DSP onaylı görünüyor: DSP adını yazın ya da onay durumunu düzeltin");
         if (k && c.kisi[r] && rolKisi(k, r) && !k.roller[r].some(g => ayniKisi(g.kisi, c.kisi[r]))) uy(c, "Atanan " + ROL_AD[r], c.kisi[r], rolKisi(k, r), "Atanan kişi Katip'tekiyle aynı değil: CRM'i güncelleyin");
         const cv = c.katipOnay && c.katipOnay[r], kat = k ? k.roller[r].filter(g => g.ds) : [];
@@ -1005,7 +1003,7 @@
       ["CRM'de okunan proje", crmList.length],
       ["Katip Excel'indeki sicil", katipList.length],
       ["Eşleşen proje", E.eslesen.length],
-      ["Atanacaklar (firma)", `${atSay.firma} firma: ${atSay.igu} uzman, ${atSay.ih} hekim, ${atSay.dsp} DSP ataması. Kontrol et: ${atSay.kontrol}`],
+      ["Atanacaklar (firma)", `${atSay.firma} firma: ${atSay.igu} uzman, ${atSay.ih} hekim, ${atSay.dsp} DSP ataması`],
       ["Eşleşmedi (CRM tarafı)", E.crmYalniz.length],
       ["Eşleşmedi (Katip tarafı)", E.katipYalniz.length],
       ["Uzman / Hekim / DSP sayfası satırı", `${say("igu")} / ${say("ih")} / ${say("dsp")}`],
@@ -1044,8 +1042,8 @@
   // Her sayfanın üstünde ne olduğu ve renklerin anlamı yazar (İlker: "renklerin açıklaması görünür bir yerde olsun").
   const SAYFA_REHBER = {
     "Özet": { renk: "FF1F3864", aciklama: "Raporun kısa özeti ve sayfaların ne işe yaradığı." },
-    "Atanacaklar": { renk: "FFC00000", aciklama: "CRM'e göre gerekli olup Katip'te atanmamış roller. Satırlar Katip dosyasının düzeninde, sonda açıklama var.",
-      lejant: [["kirmizi", "Atanacak: gerekli rol Katip'te yok (rol kolonu da kırmızı)"], ["sari", "Kontrol et: karar için CRM'e bakın; Hizmet kapsam alanında sarı: alan CRM'de boş"]] },
+    "Atanacaklar": { renk: "FFC00000", aciklama: "Yalnız atama bekleyen roller: CRM'e ve mevzuata göre gerekli olup Katip'te sözleşmesi olmayan roller. Satırlar Katip dosyasının düzeninde, sonda açıklama var. CRM'de düzeltilecek alanlar (sicil, Proje Türü, gereksiz DSP adı) CRM Uyarıları sayfasındadır.",
+      lejant: [["kirmizi", "Atanacak: gerekli rol Katip'te yok (rol kolonu da kırmızı)"], ["sari", "Hizmet kapsam alanı CRM'de boş"]] },
     "Uyuşmazlıklar": { renk: "FFED7D31", aciklama: "Katip ile CRM'de atanan kişi ya da görev süresi farklı olan projeler.",
       lejant: [["kirmizi", "Farklı kişi, bir tarafta kişi yok ya da süre farkı büyük (30 dk ve üstü ya da %20 ve üstü)"], ["sari", "Süre farkı küçük"]] },
     "CRM Uyarıları": { renk: "FFBF8F00", aciklama: "CRM'de düzeltilecek alanların listesi. Her satır bir projede bir alandır: CRM'de ne yazıyor, Katip'te ne yazıyor ve CRM'de ne yapılmalı. Örnek: çalışan sayısı Katip'tekinden farklıysa CRM'deki sayıyı güncelleyin. Araç CRM'e yazmaz, düzeltmeyi siz yaparsınız." },
@@ -1053,12 +1051,75 @@
       lejant: [["kirmizi", "Not kolonunda: uyuşmazlık, Katip'te onaylı ama CRM'de kişi adı yok"], ["sari", "Sonuçta: kontrol et. CRM müşteri adında: ad başka şantiyenin"]] },
     "Süre Kontrolü": { renk: "FF2F5597", aciklama: "Katip'teki görev süresi mevzuattaki asgari süreyle karşılaştırılır (çalışan sayısı × dakika; tablo Özet sayfasında). \"Süreye denk gelen çalışan\": sözleşmedeki süre kaç çalışana göre yapılmış. Bu sayı Katip'teki çalışandan azsa çalışan sayısı artmış, süre yükseltilmeli.",
       lejant: [["kirmizi", "Yetersiz: Katip'te süre asgarinin altında, yukarı güncellenecek"], ["sari", "Fazla ama aşağı çekilmez (çok tehlikeli proje taşeronu)"]] },
-    "Haftalık Kontrol": { renk: "FF548235", aciklama: "Haftalık bakılacak listeler bölüm bölüm: düşen atamalar, sonlanan sözleşmeler, DSP, bayi projeleri.",
-      lejant: [["gri", "Gri satır: bölüm başlığı"], ["kirmizi", "DSP ataması gerekiyor ya da Katip ile CRM uyuşmuyor"]] },
+    "Haftalık Kontrol": { renk: "FF548235", aciklama: "Bu hafta yapılacaklar, proje başına tek satır. Üstteki tablo kaç projede ne yapılacağını rol bazında sayar.",
+      lejant: [["kirmizi", "Yapılacak atama: atama yap, düşen ya da sonlanan atamayı yeniden yap"], ["sari", "Kontrol et: CRM ile Katip farklı"], ["gri", "Bilgi: işlem gerekmez"]] },
     "Tüm Atamalar": { renk: "FF7F7F7F", aciklama: "Eşleşen her projede Uzman, Hekim ve DSP için Katip ile CRM yan yana (başvuru listesi).",
       lejant: [["kirmizi", "Gerekli rolde Katip ataması yok"], ["sari", "Katip ile CRM farklı (çalışan sayısı, kişi ya da süre)"]] },
     "Eşleşmedi": { renk: "FF7F7F7F", aciklama: "Sicil numarasıyla eşleşemeyen CRM projeleri ve Katip sicilleri; öneriler yalnız ipucudur." }
   };
+
+  // Haftalık Kontrol şablonu (İlker, 11 Aralık: "daha anlaşılır, güzel bir Excel tablosu şablonu"). Bölümlü listeden
+  // proje (sicil) başına tek satır: ne yapılacak, Uzman / Hekim / DSP kolonlarında rol bazında durum. Üstte sayım tablosu.
+  const HK_TUR = [
+    { re: /^1\./, ad: "Atama yap", renk: "kirmizi", rol: "Ata" },
+    { re: /^2\./, ad: "Ataması düşmüş: yeniden ata", renk: "kirmizi", rol: "Düştü" },
+    { re: /^3\./, ad: "Onaylanmadığı için sonlanmış: yeniden ata", renk: "kirmizi", rol: "Sonlandı" },
+    { re: /^3b\./, ad: "İptal edilmiş: atama önerilmez", renk: "gri", rol: "İptal" },
+    { re: /^4\./, ad: "Çalışan sayısı 0: işlem yok", renk: "gri", rol: "Atamalıydı" },
+    { re: /^5\./, ad: "Bayi projesi: atama listesine alınmadı", renk: "gri", rol: "Eksik" },
+    { re: /^6\./, ad: "DSP", renk: "sari", rol: "Kontrol" },
+    { re: /^7\./, ad: "Hizmet alınmıyor ama Katip'te ataması var: kontrol et", renk: "sari", rol: "Atamalı" },
+    { re: /^8\./, ad: "CRM proje listesi değişti: bilgi", renk: "gri", rol: "" }
+  ];
+  function haftalikSablon(bolumlu) {
+    const turlar = [], satirMap = new Map(), not = [];
+    let tur = null;
+    const rolleri = t => { const x = norm(t); return ROLLER.filter(r => r === "igu" ? /uzman|igu/.test(x) : r === "ih" ? /hekim|\bih\b/.test(x) : /dsp|diger sag/.test(x)); };
+    for (let i = 1; i < bolumlu.length; i++) {
+      const r = bolumlu[i];
+      if (r[0]) { const t = String(r[0]); tur = HK_TUR.find(x => x.re.test(t.replace(/^3b/, "3b"))) || null; if (/^3b\./.test(t)) tur = HK_TUR[3]; continue; }
+      if (!tur) continue;
+      if (!r[2] && !r[3] && !r[4] && !r[5] && !r[6]) { if (r[1] && r[1] !== "Yok") not.push(tur.ad + ": " + r[1]); continue; }
+      let t = tur, rolDeger = tur.rol;
+      const ayr = String(r[6] || "");
+      if (tur.ad === "DSP") {
+        if (/^DSP ataması gerekiyor/.test(ayr)) { t = HK_TUR[0]; rolDeger = "Ata"; }
+        else if (/^DSP ataması onay bekliyor/.test(ayr)) { t = { ad: "DSP onay bekliyor", renk: "gri", rol: "Onay bekliyor" }; rolDeger = t.rol; }
+        else { t = { ad: "DSP: CRM ile Katip farklı, kontrol et", renk: "sari", rol: "Kontrol" }; rolDeger = t.rol; }
+      }
+      if (!turlar.some(x => x.ad === t.ad)) turlar.push(t);
+      const anahtar = t.ad + "|" + (r[4] || "") + "|" + (r[3] || "") + "|" + (r[1] || r[2] || "");
+      let sat = satirMap.get(anahtar);
+      if (!sat) { sat = { tur: t, ad: [r[1] || "", r[2] || "", r[3] || "", r[4] || ""], rol: {}, ayr: [] }; satirMap.set(anahtar, sat); }
+      for (const ro of rolleri(r[5])) sat.rol[ro] = rolDeger;
+      if (ayr && !sat.ayr.includes(ayr)) sat.ayr.push((rolleri(r[5]).length === 1 && t.ad === "Atama yap" ? ROL_AD[rolleri(r[5])[0]] + ": " : "") + ayr);
+    }
+    const sira = new Map(HK_TUR.map((x, i) => [x.ad, i]));
+    const liste = [...satirMap.values()].sort((a, b) => (sira.has(a.tur.ad) ? sira.get(a.tur.ad) : 6.5) - (sira.has(b.tur.ad) ? sira.get(b.tur.ad) : 6.5)
+      || String(a.ad[0]).localeCompare(String(b.ad[0]), "tr"));
+    const satirlar = [["Yapılacak", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Uzman", "Hekim", "DSP", "Ayrıntı"]];
+    const vurgu = [];
+    for (const x of liste) {
+      satirlar.push([x.tur.ad, ...x.ad, ...ROLLER.map(r => x.rol[r] || ""), x.ayr.join(" | ")]);
+      const i = satirlar.length - 1;
+      vurgu.push([i, 0, x.tur.renk]);
+      ROLLER.forEach((r, j) => { if (x.rol[r] && x.tur.renk !== "gri") vurgu.push([i, 5 + j, x.tur.renk]); });
+    }
+    if (satirlar.length === 1) satirlar.push(["Bu hafta yapılacak bir şey yok", "", "", "", "", "", "", "", ""]);
+    const say = ad => { const l = liste.filter(x => x.tur.ad === ad); return [l.length, ...ROLLER.map(r => l.filter(x => x.rol[r]).length)]; };
+    const ustTablo = [["Yapılacak", "Proje (satır)", "Uzman", "Hekim", "DSP"]];
+    const sirali = [...turlar].sort((a, b) => (sira.has(a.ad) ? sira.get(a.ad) : 6.5) - (sira.has(b.ad) ? sira.get(b.ad) : 6.5));
+    for (const t of sirali) ustTablo.push([t.ad, ...say(t.ad)]);
+    const yap = liste.filter(x => x.tur.renk === "kirmizi");
+    ustTablo.push(["Toplam yapılacak atama (kırmızı)", yap.length, ...ROLLER.map(r => yap.filter(x => x.rol[r]).length)]);
+    const aciklama = [
+      "Nasıl okunur: her satır bir projedir (sicil). Bir projede birden fazla rol eksikse aynı satırda Uzman, Hekim ve DSP kolonlarında görünür. Bu yüzden rol sayılarının toplamı proje sayısından büyük olabilir.",
+      "Rol kolonlarında: Ata = atama yapılacak, Düştü = ataması düşmüş, Sonlandı = onaylanmadığı için sonlanmış, Kontrol = CRM ile Katip farklı.",
+      "DSP yalnız hekim hizmeti alınan, çok tehlikeli sınıfta 10 ve üzeri çalışanı olan projede sayılır (mevzuat tablosu Özet sayfasında). CRM'de DSP alanının açık olması tek başına DSP ataması sayılmaz.",
+      ...not
+    ];
+    return { satirlar, vurgu, ustTablo, ustNot: aciklama };
+  }
   function sadelestir(sonuc) {
     const kaynak = new Map(sonuc.sayfalar.map(s => [s.ad, s]));
     const V = sonuc.vurgu || {}, vurgu = {}, sayfalar = [];
@@ -1103,6 +1164,9 @@
         b("8. CRM proje listesindeki değişim (" + String(ld.satirlar[0][0]).replace(/^Durum \(|\)$/g, "") + ")");
         ld.satirlar.slice(1).forEach(r => hk.satirlar.push(["", r[3], "", r[1], "", "", `${r[0]}: ${r[2]}`]));
       }
+      const hs = haftalikSablon(hk.satirlar);
+      hk.satirlar = hs.satirlar; hk.bolumler = false; hk.ustTablo = hs.ustTablo; hk.ustNot = hs.ustNot;
+      vurgu[hk.ad] = hs.vurgu;
     }
     // Uzman / Hekim / DSP → Tüm Atamalar (başa Rol kolonu)
     const m1 = ROLLER.map(r => al(ROL_AD[r])).filter(Boolean);
@@ -1124,7 +1188,7 @@
     const bul = re => eski.filter(r => re.test(String(r[0])));
     const n = sonuc.sayilar || {}, a = n.atanacak || {}, by = n.bayi || {};
     const bayiMetin = by.etiketler && by.etiketler.length
-      ? `${by.cikarilan || 0} proje bayi referans kanalı dolu olduğu için Atanacaklar'a alınmadı (CRM alanı: ${by.etiketler.join(", ")}). Liste: Haftalık Kontrol 5. bölüm.`
+      ? `${by.cikarilan || 0} proje bayi referans kanalı dolu olduğu için Atanacaklar'a alınmadı (CRM alanı: ${by.etiketler.join(", ")}). Liste: Haftalık Kontrol, "Bayi projesi" satırları.`
       : "CRM'de bayi / referans kanalı alanı bulunamadı" + (by.okunmamis ? ` (${by.okunmamis} projede bu alan henüz okunmadı; bir sonraki okumalarda gelir)` : "") + ".";
     const oz = [
       ["Katip–CRM Eşleştirme Raporu", ""],
@@ -1132,7 +1196,6 @@
       ["", ""],
       ["ÖNE ÇIKANLAR", ""],
       ["Atanacak", `${a.firma || 0} firma: ${a.igu || 0} uzman, ${a.ih || 0} hekim, ${a.dsp || 0} DSP ataması`],
-      ["Kontrol edilecek", `${a.kontrol || 0} satır (Atanacaklar sayfasında sarı)`],
       ["Katip–CRM uyuşmazlığı", `${n.uyusmaz || 0} satır, ${n.uyusmazKirmizi || 0} tanesi kırmızı`],
       ["CRM'de düzeltilecek alan", n.cuSay != null ? n.cuSay : ""],
       ["Bayi referans kanalı", bayiMetin],
@@ -1305,7 +1368,7 @@
     return { sayfalar, vurgu, kisiSayisi: kisiler.length, rolsuz: kisiler.filter(p => !p.rol).length };
   }
 
-  const CEKIRDEK = { SURUM, MEVZUAT, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
+  const CEKIRDEK = { SURUM, MEVZUAT, haftalikSablon, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
     durumSinifi, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
@@ -1538,6 +1601,21 @@
           ws.getRow(ust).getCell(2).font = { size: 10, color: { argb: "FF404040" } };
         }
         ws.addRow([]); ust++;
+        // Sayım tablosu (Haftalık Kontrol): başlık açık mavi, son satır (toplam) kalın.
+        if (s.ustTablo) {
+          s.ustTablo.forEach((r, i) => {
+            ws.addRow(r); ust++;
+            const row = ws.getRow(ust);
+            for (let c = 1; c <= r.length; c++) {
+              const h = row.getCell(c); h.border = cerceve; h.font = { size: 10, bold: !i || i === s.ustTablo.length - 1 };
+              if (!i) h.fill = dolgu("FFDDEBF7"); else if (i === s.ustTablo.length - 1) h.fill = dolgu("FFF2F2F2");
+              if (c > 1) h.alignment = { horizontal: "center" };
+            }
+          });
+          ws.addRow([]); ust++;
+        }
+        for (const m of s.ustNot || []) { ws.addRow([m]); ust++; ws.getRow(ust).font = { size: 10, italic: true, color: { argb: "FF404040" } }; }
+        if (s.ustNot && s.ustNot.length) { ws.addRow([]); ust++; }
       }
       s.satirlar.forEach(r => ws.addRow(r.map(v => v == null ? "" : v)));
       const enGenis = [];
@@ -2079,7 +2157,7 @@
       $("gecmisbilgi").textContent = `${yeniG.gunler.length} gün kayıtlı`;
       const n = sonuc.sayilar;
       durumYaz(`Rapor indirildi.\n${n.eslesen} proje eşleşti; eşleşmeyen ${n.crmYalniz} CRM projesi ve ${n.katipYalniz} Katip sicili "Eşleşmedi" sayfasında.\nKatip'te ataması olmayan gerekli rol: ${n.n1} · Ataması düşmüş: ${n.n2} · Sonlanan sözleşme: ${n.n3} · Çalışan sayısı sıfır: ${n.n4}` +
-        `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP), kontrol et: ${n.atanacak.kontrol}` +
+        `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP)` +
         (n.bolge && n.bolge.alanVar ? `\nBölge "${bolgeAn}": ${n.bolge.ic} proje raporda` + (n.bolge.bos ? `, alanı boş ${n.bolge.bos} (sarı)` : "") + "." : n.bolge ? "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılmadı. Önbelleği yenileyip CRM'i yeniden okuyun." : "") +
         (n.uyusmaz ? `\nKatip–CRM uyuşmazlığı (isim ve süre): ${n.uyusmaz} satır, ${n.uyusmazKirmizi} tanesi kırmızı ("Uyuşmazlıklar" sayfası).` : "") +
         (uyarilar.length ? "\n\nUyarı: " + uyarilar.join("\n") : ""));

@@ -444,11 +444,36 @@ t("Atanacaklar: çok tehlikeli 12 çalışanda DSP atanacak; onay bekleyen uzman
   const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 7], "DSP"); assert.match(x[0][L3 - 1], DEN ? /mevzuat: 10 ve üzeri/ : /Katip'in de notu/);
 });
 t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a düşen firma listelenmez; sicili Katip'te olmayan atanacak", () => {
-  const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], DEN ? /mevzuat DSP istemiyor/ : /kural DSP gerektirmiyor/);
+  if (DEN) {
+    // Deneme: Atanacaklar'da yalnız atama bekleyen roller kalır; gereksiz DSP adı CRM Uyarıları'na, CRM'de projesi olmayan kırmızı rol Eşleşmedi'ye gider.
+    assert.strictEqual(atS(65).length, 0);
+    const cu = r3.sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar;
+    assert.ok(cu.some(r => r[3] === S(65) || String(r[3]).includes(S(65).slice(0, 10)) ? /DSP alanı gereksiz dolu/.test(r[7]) : false), "gereksiz DSP CRM Uyarıları'nda");
+    assert.strictEqual(atS(64).length, 0);
+    const es = r3.sayfalar.find(s => s.ad === "Eşleşmedi").satirlar;
+    assert.ok(es.some(r => /kırmızı \(yok\) gösteriyor/.test(r[6])), "kırmızı rol Eşleşmedi'de");
+    assert.ok(r3.sayfalar.find(s => s.ad === "Atanacaklar").satirlar.slice(1).every(r => r[0] === "Atanacak"), "yalnız Atanacak satırları");
+  } else {
+    const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], /kural DSP gerektirmiyor/);
+    const kx = atS(64)[0]; assert.strictEqual(kx[0], "Kontrol et"); assert.match(kx[L3 - 1], /CRM'de bu sicille aktif proje yok/);
+  }
   assert.strictEqual(atS(66).length, 0);
   const y = atS(67)[0]; assert.strictEqual(y[0], "Atanacak"); assert.strictEqual(y[L3 - 7], "Uzman + Hekim"); assert.match(y[L3 - 1], /Atama Durumu listesinde yok/);
-  const kx = atS(64)[0]; assert.strictEqual(kx[0], "Kontrol et"); assert.match(kx[L3 - 1], /CRM'de bu sicille aktif proje yok/);
-  assert.deepStrictEqual(r3.sayilar.atanacak, { firma: 3, igu: 2, ih: 1, dsp: 1, kontrol: 2, bolgeBos: 0 });
+  assert.deepStrictEqual(r3.sayilar.atanacak, { firma: 3, igu: 2, ih: 1, dsp: 1, kontrol: DEN ? 0 : 2, bolgeBos: 0 });
+});
+t("Haftalık Kontrol şablonu: proje başına tek satır, roller kolonlarda, üstte sayım", () => {
+  if (!DEN) return;
+  const b = [["Liste", "CRM", "Katip", "No", "Sicil", "Rol", "Ayrıntı"],
+    ["1. CRM'de var, Katip'te ataması yok", "", "", "", "", "", ""],
+    ["", "A Firma", "A KATİP", "P1", "S1", "Uzman", "x"], ["", "A Firma", "A KATİP", "P1", "S1", "DSP", "y"],
+    ["", "B Firma", "B KATİP", "P2", "S2", "Hekim", "z"],
+    ["4. Çalışan sayısı 0", "", "", "", "", "", ""], ["", "C", "C K", "P3", "S3", "", "w"]];
+  const h = C.haftalikSablon(b);
+  assert.strictEqual(h.satirlar.length, 4);
+  const a = h.satirlar.find(r => r[4] === "S1"); assert.deepStrictEqual(a.slice(5, 8), ["Ata", "", "Ata"]);
+  assert.deepStrictEqual(h.ustTablo[1], ["Atama yap", 2, 1, 1, 1]);
+  assert.deepStrictEqual(h.ustTablo[h.ustTablo.length - 1], ["Toplam yapılacak atama (kırmızı)", 2, 1, 1, 1]);
+  assert.ok(h.ustNot.some(m => /rol sayılarının toplamı proje sayısından büyük/.test(m)));
 });
 t("CRM Uyarıları: boş Proje Türü, çalışan farkı ve Katip'te olmayan sicil yazılır", () => {
   const c = [proje(98, S(62), "Uyarı Müşteri", { "Proje Türü": "", "Çalışan Sayısı": "18", "Tehlike Sınıfı": "Az Tehlikeli" }), proje(99, S(68), "Yok Müşteri", { "Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "2" })];
