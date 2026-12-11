@@ -188,6 +188,11 @@ t("Atama süzgeci: Atanacak ve listeden çıkar satırları", () => {
   assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(2) && r[5] === "Hekim"));
   assert.ok(a.some(r => /Listeden çıkar/.test(r[0]) && r[4] === S(9)));
 });
+t("Atama süzgeci: çalışan sayısı 0 olan firmaya atama önerilmez, ayrı satırda gösterilir", () => {
+  const a = sayfa("Atama Süzgeci");
+  assert.ok(!a.some(r => r[0] === "Atanacak" && r[4] === S(3)));
+  assert.ok(a.some(r => /Çalışan sayısı 0/.test(r[0]) && r[4] === S(3)));
+});
 t("Geçmiş: ataması düşen ve sıfır tarihi bir sonraki çalışmada bulunur", () => {
   let g = C.gecmisGuncelle(null, katip.kayitlar, "2026-11-01");
   // Bir ay sonra: S(2)'nin uzmanı düşmüş, S(9) listeden çıkmış

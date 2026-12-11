@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.4";
+  const SURUM = "0.5";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -421,7 +421,7 @@
         [s.kisi, s.durum, s.neden, s.bitis ? "Bitiş: " + s.bitis : ""].filter(Boolean).join(" · ")]);
     }
     if (!n3) hk.push(["", katipSonuc.durumKolonuVar === false ? "Excel'de sözleşme durumu kolonu bulunamadı" : "Yok", "", "", "", "", ""]);
-    bolum("4. Çalışan sayısı sıfır olanlar");
+    bolum("4. Çalışan sayısı sıfır olanlar (atamaları otomatik düşer; sözleşme çekilmez, sözleşme taslağına girmez)");
     let n4 = 0;
     const gunFark = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
     for (const k of katipList) if (k.calisan === 0) {
@@ -471,6 +471,8 @@
     const az = [["Sonuç", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM'de atanan kişi", "Katip çalışan", "Dayanak"]];
     const azS = [];
     for (const { c, k } of E.eslesen) {
+      // İlker (11 Aralık): çalışan sayısı 0'a düşen firmanın ataması otomatik düşer, sözleşmesi çekilmez; atama önerilmez.
+      if (k.calisan === 0) { azS.push([4, "Çalışan sayısı 0: atama ve sözleşme yok", c.musteri, k.firma, c.projeNo, c.sicilHam, "", "", 0, "Haftalık Kontrol 4. bölüm"]); continue; }
       const ger = gerekliRoller(c, k.calisan, K);
       for (const r of ROLLER) {
         const var_ = rolVar(k, r);
