@@ -824,4 +824,17 @@ t("Katip'ten personel kalan süre ve çalışan sayısı (sentetik)", () => {
   assert.strictEqual(a[a.length - 1], 42); assert.strictEqual(a[a.length - 2], 41);
 });
 
+t("Bayi-Referans Kanalı şirket kartından; Onayda Bekleyen tablosu süre kolonu olmadan da hizmet sayılır", () => {
+  if (!DEN || !C.ktTabloTuru) return;
+  assert.strictEqual(C.ktTabloTuru(["Sözleşme ID", "Görevlendirilen Kişi Ad Soyad", "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Sözleşme Statüsü"]), "hizmet");
+  const temel = { pid: "1", alanlar: { "Proje SGK Sicil No": S(1) }, bk: 4 };
+  const dolu = C.crmKaydi(Object.assign({}, temel, { sirket: { id: "7", etiket: "Bayi-Referans Kanalı", deger: "Örnek Bayi" } }));
+  assert.strictEqual(dolu.bayi.bayi, true); assert.strictEqual(dolu.kanal, "Örnek Bayi"); assert.strictEqual(dolu.bayiOkundu, true);
+  const bos = C.crmKaydi(Object.assign({}, temel, { sirket: { id: "8", etiket: "Bayi-Referans Kanalı", deger: "Seçiniz" } }));
+  assert.strictEqual(bos.bayi.bayi, false);
+  const eski = C.crmKaydi(Object.assign({}, temel, { bk: 3 }));
+  assert.strictEqual(eski.bayiOkundu, false, "şirket kartı okunmamış eski kayıt bir kez yeniden okunur");
+  assert.strictEqual(C.crmKaydi(Object.assign({}, temel, { sirket: { yok: true } })).sirketYok, true);
+});
+
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
