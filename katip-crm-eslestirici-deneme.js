@@ -484,9 +484,13 @@
     // İlker (11 Aralık): "DSP sadece çok tehlikeli sınıf 10 kişi ve üzeri firmalarda atama yapılıyor." CRM'de DSP alanının açık olması tek başına DSP gerektirmez.
     // Tehlike sınıfı: Katip'teki; Katip'te yoksa CRM'deki. Çok tehlikeli projenin taşeronu (CRM çok, Katip daha düşük) proje sınıfıyla değerlendirilir.
     const sinif = (c.tehlike === "cok" ? "cok" : "") || katipTehlike || c.tehlike || "";
+    // CRM DSP alanındaki "Gerekli Değil" mevzuatı geçmez: çok tehlikeli sınıfta 10 ve üzeri çalışan varsa DSP yine beklenir (DSP Uyarısı).
     const dsp = yalnizDsp || (ih && dspGerekliMi(sinif, n, mevz(K)));
     return { igu, ih, dsp, kaynak };
   }
+  // DSP dışı (İlker, 11 Aralık 21:48: "burası DSP olmamalı ki zaten"): Katip'te DSP ataması yoksa ve DSP beklenmiyorsa
+  // (mevzuat istemiyor: çok tehlikeli sınıfta 10 ve üzeri çalışan yok; CRM'deki "Gerekli Değil" de bu durumda) DSP rolü hiçbir sayfada satır ya da uyarı üretmez.
+  const dspDisi = (k, ger) => !(k && rolVar(k, "dsp")) && !ger.dsp;
 
   // Sonlanma nedeni: Katip Excel'indeki durum ve neden metninden okunur (İlker, 11 Aralık).
   // "onay" = süresi içinde onaylanmadığı için düştü (yeniden atama adayı); "iptal" = OSGB ya da işveren iptal etti (öneri yok); "" = okunamadı.
@@ -719,6 +723,7 @@
       for (const { c, k } of E.eslesen) {
         const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
         if (!ger[r] && !rolVar(k, r) && !c.kisi[r]) continue;
+        if (r === "dsp" && dspDisi(k, ger)) continue;
         const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
         rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
           // Süreler dakika olarak yazılır (İlker, 11 Aralık): CRM'deki saat 60 ile çarpılır.
@@ -768,7 +773,7 @@
           if (kk && ck && !ayniKisi(kk, ck)) uyari = "Farklı kişi atanmış";
           // DSP (İlker, 11 Aralık 21:42): mevzuat DSP istemiyorsa (çok tehlikeli sınıfta 10 ve üzeri çalışan yoksa) Katip'te DSP olmaması
           // uyuşmazlık değildir. CRM'deki DSP değeri o zaman çoğunlukla proje sayfasında gizli kalmış eski bir değerdir; CRM Uyarıları'nda bilgi olarak geçer.
-          else if (!kk && ck && !(r === "dsp" && !ger.dsp)) uyari = "Katip'te atama yok";
+          else if (!kk && ck && !(r === "dsp" && dspDisi(k, ger))) uyari = "Katip'te atama yok";
           else if (kk && !ck) uyari = "CRM'de kişi yazılı değil";
           if (uyari) suSatir.push([1, true, [uyari, "İsim", ROL_AD[r], ...ortak, kk || "(yok)", ck || "(yok)", "", okumaZamani(c.sonOkuma)]]);
         } else if (ger[r]) suSatir.push([1, true, ["İki tarafta da atama yok", "İsim", ROL_AD[r], ...ortak, "(yok)", "(yok)", "", okumaZamani(c.sonOkuma)]]);
@@ -1164,6 +1169,9 @@
         const baska = [...grupMusteri].find(([kk2, m]) => kk2 !== kk && m && m === norm(c.musteri) && m !== grupMusteri.get(kk));
         const adNot = baska ? "Müşteri adı başka bir şantiyenin adı; sicil bu şantiyede. İlker'e sor." : "";
         for (const r of ROLLER) {
+          // Sözleşme Katip'ten çekilir: sicil ya da rol Katip'te yoksa satır üretilmez (İlker, 11 Aralık 21:48: Katip'te olmayan
+          // sicil için yalnız CRM'deki onay alanına bakıp "Sözleşme çekilebilir" deniyordu). Bu siciller Eşleşmedi sayfasında.
+          if (!k || !rolVar(k, r)) continue;
           const od = onayDurumu(c, k, r);
           if (!od.ds || od.ds === "gereksiz" || od.ds === "sonlanmis" || od.ds === "planli") continue;
           let sonuc, sira;
@@ -1198,6 +1206,7 @@
       if (n === 0) continue; // çalışanı 0 olan firmada atama alanları beklenmez
       const ger = gerekliRoller(c, n, K, k && k.tehlike);
       for (const r of ROLLER) {
+        if (r === "dsp" && dspDisi(k, ger)) continue;
         const od = onayDurumu(c, k, r);
         if (ger[r] && r !== "dsp" && !c.kisi[r]) uy(c, r === "igu" ? "Atanan Uzman" : "Atanan Doktor", c.ham[r], rolKisi(k, r), "Atanan kişiyi yazın (" + (ger.kaynak || "kural") + " bu rolü gerektiriyor)");
         if (ger[r] && r !== "dsp" && c.kisi[r] && c.sureEtiket[r] && c.sure[r] == null) uy(c, c.sureEtiket[r], "", rolSure(k, r), "Görev saatini girin");

@@ -469,6 +469,13 @@ t("DSP uyarısı: çok tehlikeli, çalışan 8'den 11'e çıktı, DSP yok → uy
 });
 t("Sözleşme durumu: çalışan 0 ama onaylı kontrol listesinde, başka şantiye adı işaretli", () => {
   const sd = s2("Sözleşme Durumu");
+  if (DEN) {
+    // Deneme (İlker, 11 Aralık 21:48): sicil ya da rol Katip'te yoksa Sözleşme Durumu satırı üretilmez (yalnız CRM onay alanına bakılmaz).
+    assert.ok(!sd.some(r => r[7] === A(50, "002")), "Katip'te olmayan sicil yok");
+    assert.ok(!sd.some(r => r[7] === A(51, "007")), "Katip'te olmayan DSP yok");
+    assert.ok(sd.some(r => r[7] === A(50, "000") && r[0] === "Sözleşme çekilebilir" && r[9] === "Uzman"));
+    return;
+  }
   assert.ok(sd.some(r => r[7] === A(50, "002") && r[0] === "Kontrol et: çalışan 0 ama onaylı"));
   assert.ok(sd.some(r => r[7] === A(50, "000") && r[0] === "Sözleşme çekilebilir" && r[9] === "Uzman"));
   assert.ok(sd.some(r => r[7] === A(51, "006") && /başka bir şantiyenin/.test(r[11])));
@@ -573,7 +580,8 @@ t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a
     // Deneme: Atanacaklar'da yalnız atama bekleyen roller kalır; gereksiz DSP adı CRM Uyarıları'na, CRM'de projesi olmayan kırmızı rol Eşleşmedi'ye gider.
     assert.strictEqual(atS(65).length, 0);
     const cu = r3.sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar;
-    assert.ok(cu.some(r => r[3] === S(65) || String(r[3]).includes(S(65).slice(0, 10)) ? /(DSP alanı gereksiz dolu|mevzuat bu projede DSP istemiyor)/.test(r[7]) : false), "gereksiz DSP CRM Uyarıları'nda");
+    // İlker (11 Aralık 21:48): mevzuat DSP istemiyorsa ve Katip'te DSP yoksa DSP rolü hiçbir sayfada uyarı üretmez.
+    assert.ok(!cu.some(r => (r[3] === S(65) || String(r[3]).includes(S(65).slice(0, 10))) && /Diğer Sağ/.test(r[4])), "gereksiz DSP uyarısı yok");
     assert.strictEqual(atS(64).length, 0);
     const es = r3.sayfalar.find(s => s.ad === "Eşleşmedi").satirlar;
     assert.ok(es.some(r => /kırmızı \(yok\) gösteriyor/.test(r[6])), "kırmızı rol Eşleşmedi'de");
@@ -777,6 +785,13 @@ if (DEN) {
     assert.ok(!su.some(x => x[5] === "S181" && x[2] === "DSP"), "3 çalışan: DSP uyuşmazlığı yok");
     assert.ok(!su.some(x => x[5] === "S181" && x[0] === "Farklı kişi atanmış"), "Ayşe Nur / Ayşenur aynı kişi");
     assert.ok(su.some(x => x[5] === "S182" && x[2] === "DSP" && x[0] === "Katip'te atama yok"), "12 çalışan: DSP uyuşmazlığı kalır");
+    // Tehlikeli sınıf, DSP "Gerekli Değil", DSP onay alanı "Tamamlandı", sicil Katip'te yok: DSP hiçbir sayfada satır üretmez.
+    const f = C.crmKaydi({ pid: 184, projeNo: "S184", proje: "P184", musteri: "Firma 184", bk: 3, alanlar: { "Proje SGK Sicil No-1": S(84), "Çalışan Sayısı": "17",
+      "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Atanan Uzman": "Uzman Dört", "Atanan Doktor": "Hekim Dört", "Atanan Diğer Sağ. Per.": "Gerekli Değil", "İsg Katip Dsp Onay Durumu": "Tamamlandı" } });
+    const rf = C.raporHazirla([f], ks, { tarih: "2026-12-11" });
+    for (const sy of rf.sayfalar) assert.ok(!sy.satirlar.some(x => x.includes("S184") && x.includes("DSP")), sy.ad + ": DSP satırı yok");
+    assert.ok(!rf.sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar.some(x => x.includes("S184") && /Diğer Sağ/.test(x[4])), "CRM Uyarıları'nda DSP yok");
+    assert.ok(!rf.sayfalar.find(s => s.ad === "Sözleşme Durumu").satirlar.some(x => x.includes("S184")), "Katip'te olmayan sicil Sözleşme Durumu'nda yok");
     const g = C.crmKaydi({ pid: 183, projeNo: "S183", bk: 3, gizli: ["Atanan Diğer Sağ. Per."], alanlar: { "Atanan Diğer Sağ. Per.": "Dsp Kişi" } });
     assert.strictEqual(g.kisi.dsp, ""); assert.ok(g.dspGizli);
   });
