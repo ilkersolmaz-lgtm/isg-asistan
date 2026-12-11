@@ -54,7 +54,7 @@ const katipAoa = [
 const crmProje = (pid, sicil, alanlar) => ({ pid, projeNo: "S" + pid, proje: "Proje " + pid, musteri: "Müşteri " + pid,
   alanlar: Object.assign({ "Proje SGK Sicil No": sicil, "SGK Sicil No Türü": "İşyeri" }, alanlar) });
 const crmHam = [
-  crmProje(101, S(1), { "Çalışan Sayısı": "3", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman Bir", "Atanan Doktor": "Hekim Bir" }),
+  crmProje(101, S(1), { "Çalışan Sayısı": "3", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman Bir", "Atanan Doktor": "Hekim Bir", "Atanan Diğer Sağ. Per.": "Dsp Bir" }),
   crmProje(102, S(2), { "Çalışan Sayısı": "20", "Proje Tehlike Sınıfı": "Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman İki", "Atanan Doktor": "Hekim Bir" }),
   crmProje(103, S(3), { "Çalışan Sayısı": "0", "Proje Tehlike Sınıfı": "Az Tehlikeli", "Proje Türü": "OSGB", "Atanan Uzman": "Kapsam Dışı", "Atanan Doktor": "Hekim Bir" }),
   // Çok tehlikeli projenin taşeronu: Katip'te Tehlikeli
@@ -91,6 +91,27 @@ t("gerekliRoller: OSGB + çok tehlikeli + 10 ve üzeri çalışan = DSP gerekli"
   assert.strictEqual(r2.dsp, false);
   const r3 = C.gerekliRoller(crm.find(x => x.pid === 105), 8);
   assert.deepStrictEqual([r3.igu, r3.ih], [true, false]);
+});
+
+t("crmKaydi: CRM'deki DSP alanı \"Atanan Diğer Sağ. Per.\" okunur; alan yoksa boş", () => {
+  const c = crm.find(x => x.pid === 101);
+  assert.strictEqual(c.kisi.dsp, "Dsp Bir"); assert.strictEqual(c.dspEtiket, "Atanan Diğer Sağ. Per.");
+  assert.strictEqual(crm.find(x => x.pid === 104).dspEtiket, "");
+  const s2 = C.crmKaydi(crmProje(107, S(7), { "Atanan Diğer Sağ. Per.": "Dsp İki" }));
+  assert.strictEqual(s2.kisi.dsp, "Dsp İki"); assert.strictEqual(s2.sure.dsp, null, "CRM'de DSP süresi yok, okunmaz");
+});
+t("crmKaydi: Uzman / Doktor Görev Saati süre alanı olarak okunur; fark yalnız birim seçilince işaretlenir", () => {
+  const p = crmProje(108, S(8), { "Proje Tehlike Sınıfı": "Tehlikeli", "OSGB Atama Türü": "İGU", "Atanan Uzman": "Uzman Bir", "Uzman Görev Saati": "5", "Doktor Görev Saati": "2" });
+  const c = C.crmKaydi(p);
+  assert.strictEqual(c.sure.igu, 5); assert.strictEqual(c.sure.ih, 2); assert.strictEqual(c.sureEtiket.igu, "Uzman Görev Saati");
+  const ka = C.katipKayitlari([[S(8), "ZETA ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 300, "Onaylandı", "", "", "", "", "", "", ""]], esl);
+  const yok = C.raporHazirla([c], ka, { tarih: "2026-12-11" });
+  assert.ok(!(yok.vurgu.Uzman || []).some(([, k]) => k === 9), "birim seçilmeden süre farkı işaretlenmemeli");
+  assert.match(yok.sayfalar.find(x => x.ad === "Uzman").satirlar[0][10], /birimi seçilmedi/);
+  const saat = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "saat" });
+  assert.ok(!(saat.vurgu.Uzman || []).some(([, k]) => k === 9), "5 saat = 300 dk, fark yok");
+  const dk = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "dk" });
+  assert.ok(dk.vurgu.Uzman.some(([, k]) => k === 9), "5 dk ≠ 300 dk, fark işaretlenir");
 });
 
 const rapor = C.raporHazirla(crm, katip, { tarih: "2026-12-11" });
@@ -133,6 +154,7 @@ t("Haftalık kontrol: 4 bölüm var ve içerik doğru", () => {
   assert.ok(h.some(r => r[4] === S(2) && r[5] === "Hekim"));
   assert.ok(h.some(r => r[4] === S(3) && /sonlandı/.test(r[6])));
   assert.ok(metin.includes("İlk çalışma"));
+  assert.ok(h.some(r => r[4] === S(4) && r[5] === "DSP" && /DSP alanı \(Atanan Diğer Sağ\. Per\.\) açılmamış/.test(r[6])), "DSP gereken ama CRM'de DSP alanı açılmamış proje not almalı");
 });
 t("Süre kontrolü: çok tehlikeli projenin taşeronu aşağı çekilmez, yetersiz süre kırmızı", () => {
   const s = sayfa("Süre Kontrolü");

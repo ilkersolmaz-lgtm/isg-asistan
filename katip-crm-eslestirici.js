@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.1";
+  const SURUM = "0.2";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -60,7 +60,7 @@
 
   function rolKodu(v) {
     const t = norm(v);
-    if (/(\bdsp\b|diger saglik)/.test(t)) return "dsp";
+    if (/(\bdsp\b|diger sag)/.test(t)) return "dsp";
     if (/(hekim|doktor|\bih\b|\b140\b)/.test(t)) return "ih";
     if (/(\bigu\b|guvenligi|uzman|\b103\b)/.test(t)) return "igu";
     return "";
@@ -106,9 +106,9 @@
     { k: "ih_kisi", ad: "Hekim adı", re: /(\bih\b|hekim|doktor)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
     { k: "ih_sure", ad: "Hekim süresi (dk)", re: /(\bih\b|hekim|doktor).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bih\b|hekim|doktor)/ },
     { k: "ih_durum", ad: "Hekim sözleşme durumu", re: /(\bih\b|hekim|doktor).*durum|durum.*(\bih\b|hekim|doktor)/ },
-    { k: "dsp_kisi", ad: "DSP adı", re: /(\bdsp\b|diger saglik)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
-    { k: "dsp_sure", ad: "DSP süresi (dk)", re: /(\bdsp\b|diger saglik).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bdsp\b|diger saglik)/ },
-    { k: "dsp_durum", ad: "DSP sözleşme durumu", re: /(\bdsp\b|diger saglik).*durum|durum.*(\bdsp\b|diger saglik)/ },
+    { k: "dsp_kisi", ad: "DSP adı", re: /(\bdsp\b|diger sag)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
+    { k: "dsp_sure", ad: "DSP süresi (dk)", re: /(\bdsp\b|diger sag).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bdsp\b|diger sag)/ },
+    { k: "dsp_durum", ad: "DSP sözleşme durumu", re: /(\bdsp\b|diger sag).*durum|durum.*(\bdsp\b|diger sag)/ },
     { k: "bitis", ad: "Sözleşme bitiş / sonlanma tarihi", re: /(bitis|sonlanma|sona erme|fesih)/ },
     { k: "neden", ad: "Sonlanma nedeni / açıklama", re: /(neden|sebep|aciklama)/ }
   ];
@@ -213,8 +213,10 @@
     const d = (re, haric) => { const x = alanBul(A, re, haric); return x ? String(x.deger || "").trim() : ""; };
     const etiket = (re, haric) => { const x = alanBul(A, re, haric); return x ? x.etiket : ""; };
     const sic = sicilOku(d(/sgk sicil/, /tur/));
-    const uzmanHam = d(/^atanan uzman/), doktorHam = d(/^atanan (doktor|hekim)/), dspHam = d(/(atanan (dsp|diger saglik)|^dsp\b|^diger saglik personeli$)/, /(sure|dakika|\bdk\b|gorev durum)/);
-    const sureEt = { igu: etiket(/(uzman).*(sure|dakika|\bdk\b)/, /durum/), ih: etiket(/(doktor|hekim).*(sure|dakika|\bdk\b)/, /durum/), dsp: etiket(/(\bdsp\b|diger saglik).*(sure|dakika|\bdk\b)/, /durum/) };
+    const uzmanHam = d(/^atanan uzman/), doktorHam = d(/^atanan (doktor|hekim)/), dspHam = d(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/);
+    // CRM'de süre alanları "Uzman Görev Saati" ve "Doktor Görev Saati". DSP için CRM'de süre alanı yok (İlker, 11 Aralık); yalnız isim okunur.
+    const sureEt = { igu: etiket(/(uzman).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), ih: etiket(/(doktor|hekim).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), dsp: "" };
+    // CRM'de DSP alanı "Atanan Diğer Sağ. Per." ("İSG Profesyoneli Atama ve Hizmet Süreleri" başlığı altında) yalnız DSP atanacak projede açılır.
     return {
       pid: p.pid, projeNo: p.projeNo || (p.pid ? "S" + p.pid : ""), proje: p.proje || "", musteri: p.musteri || "",
       sicil: sic.sicil, sicilHam: sic.ham, sicilSorun: sic.sorun,
@@ -223,7 +225,7 @@
       kisi: { igu: temizIsim(uzmanHam), ih: temizIsim(doktorHam), dsp: temizIsim(dspHam) },
       ham: { igu: uzmanHam, ih: doktorHam, dsp: dspHam },
       sure: { igu: sureEt.igu ? sayi(A[sureEt.igu]) : null, ih: sureEt.ih ? sayi(A[sureEt.ih]) : null, dsp: sureEt.dsp ? sayi(A[sureEt.dsp]) : null },
-      sureEtiket: sureEt, dspEtiket: etiket(/(atanan (dsp|diger saglik)|^dsp\b|^diger saglik personeli$)/, /(sure|dakika|\bdk\b|gorev durum)/)
+      sureEtiket: sureEt, dspEtiket: etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/)
     };
   }
 
@@ -329,6 +331,9 @@
   function raporHazirla(crmList, katipSonuc, opts) {
     const o = opts || {};
     const K = o.kurallar || VARSAYILAN_KURALLAR, tarih = o.tarih || gun(new Date()), g = o.gecmis || null;
+    // CRM görev saatinin birimi İlker'den teyit edilene kadar "bilinmiyor": değer CRM'deki gibi yazılır, Katip ile fark işaretlenmez.
+    const birim = o.crmSureBirim === "dk" || o.crmSureBirim === "saat" ? o.crmSureBirim : "";
+    const crmDk = v => v == null ? null : birim === "saat" ? Math.round(v * 60) : birim === "dk" ? v : null;
     const katipList = katipSonuc.kayitlar;
     const E = eslestir(crmList, katipList);
     const sayfalar = [], vurgu = {};
@@ -339,7 +344,9 @@
     const m1 = {};
     for (const r of ROLLER) {
       const ad = ROL_AD[r];
-      const rows = [M1_BASLIK.map(h => h === "Katip çalışan sayısı" ? `Katip çalışan sayısı (${fmtTarih(tarih)})` : h)];
+      const rows = [M1_BASLIK.map(h => h === "Katip çalışan sayısı" ? `Katip çalışan sayısı (${fmtTarih(tarih)})` :
+        h === "Katip'teki süre" ? "Katip'teki süre (dk)" :
+        h === "CRM'deki süre" ? (r === "dsp" ? "CRM'deki süre (CRM'de DSP süre alanı yok)" : `CRM'deki süre (görev saati, ${birim === "saat" ? "saat" : birim === "dk" ? "dk" : "birimi seçilmedi, karşılaştırılmadı"})`) : h)];
       for (const { c, k } of E.eslesen) {
         const ger = gerekliRoller(c, k.calisan, K);
         if (!ger[r] && !rolVar(k, r) && !c.kisi[r]) continue;
@@ -350,7 +357,8 @@
         if (c.calisan != null && k.calisan != null && c.calisan !== k.calisan) { isaret(ad, i, 5); isaret(ad, i, 6); }
         if (!kk && ger[r]) isaret(ad, i, 7, "kirmizi");
         else if (kk && ck && !ayniKisi(kk, ck)) { isaret(ad, i, 7); isaret(ad, i, 8); }
-        if (ks != null && cs != null && ks !== cs) { isaret(ad, i, 9); isaret(ad, i, 10); }
+        const csDk = crmDk(cs);
+        if (ks != null && csDk != null && ks !== csDk) { isaret(ad, i, 9); isaret(ad, i, 10); }
       }
       m1[r] = rows;
       sayfalar.push({ ad, satirlar: rows });
@@ -379,7 +387,8 @@
       for (const r of ROLLER) if (ger[r] && !rolVar(k, r)) {
         n1++;
         const bek = k.sonlanan.filter(s => s.rol === r).length ? "Bu rolde sonlanmış sözleşme var" : "";
-        hk.push(["", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], [`CRM'e göre gerekli (${ger.kaynak || "kural"})`, bek].filter(Boolean).join(". ")]);
+        const dspAlanYok = r === "dsp" && !c.dspEtiket ? "CRM'de DSP alanı (Atanan Diğer Sağ. Per.) açılmamış" : "";
+        hk.push(["", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], [`CRM'e göre gerekli (${ger.kaynak || "kural"})`, dspAlanYok, bek].filter(Boolean).join(". ")]);
       }
     }
     if (!n1) hk.push(["", "Yok", "", "", "", "", ""]);
@@ -497,6 +506,8 @@
       ["Süre kuralları", `${K.kaynak || ""} (sürüm ${K.surum || "?"})`],
       ["", ""],
       ["Renkler", "Sarı: CRM ile Katip farklı. Kırmızı: gerekli rolde Katip ataması yok / süre yetersiz."],
+      ["CRM görev saati birimi", birim === "saat" ? "Saat (Katip dakikasıyla karşılaştırırken 60 ile çarpıldı)" : birim === "dk" ? "Dakika" : "Seçilmedi: CRM süresi olduğu gibi yazıldı, Katip ile farkı işaretlenmedi"],
+      ["DSP süresi", "CRM'de DSP süre alanı yok; DSP için yalnız isim karşılaştırılır"],
       ["Not", "Araç hiçbir yere yazmaz. Eşleşmeyenler tahmin edilmez; Eşleşmedi sayfasındaki öneriler yalnız ipucudur."]
     ];
     (o.uyarilar || []).forEach(u => oz.push(["Uyarı", u]));
@@ -543,7 +554,7 @@
     aoa.forEach(row => {
       const ad = al(row, "ad"); if (!ad || !String(ad).trim()) return;
       const rolHam = norm(al(row, "rol")), sinif = String(al(row, "sinif") || "").trim().toUpperCase().replace(/[^ABC]/g, "").slice(0, 1);
-      let rol = /(\bdsp\b|diger saglik|hemsire|saglik memuru|saglik teknisyen)/.test(rolHam) ? "dsp" : /(hekim|doktor)/.test(rolHam) ? "ih" : /(uzman|guvenlik|igu)/.test(rolHam) ? "igu" : "";
+      let rol = /(\bdsp\b|diger sag|hemsire|saglik memuru|saglik teknisyen)/.test(rolHam) ? "dsp" : /(hekim|doktor)/.test(rolHam) ? "ih" : /(uzman|guvenlik|igu)/.test(rolHam) ? "igu" : "";
       if (!rol) rol = sinif ? "igu" : (o.varsayilanRol || "");
       const n = k => sayi(al(row, k));
       kisiler.push({ ad: String(ad).trim(), rol, sinif, toplam: n("toplam"), devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"), bloke: n("bloke"),
@@ -596,7 +607,7 @@
 
   const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
   const ESZAMANLI = 4, ONBELLEK_SAAT = 20;
-  const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum";
+  const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum", A_BIRIM = "katipCrm_v1_crmSureBirim";
   const SORGU_TUR = {
     "Proje Aktivasyon Durumu | Aktif": { val: "Aktif", ftype: "0", id: "66", unit: "list", endval: null, option: null, mx: 0 },
     "Proje Türü | OSGB": { val: "OSGB", ftype: "0", id: "9", unit: "list", endval: null, option: null, mx: 0 },
@@ -652,7 +663,7 @@
       if (etiket && !(etiket in alanlar)) alanlar[etiket] = deger;
     });
     // Yalnız gereken alanlar saklanır.
-    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger saglik|sure|dakika|\bdk\b|birlestirme)/.test(norm(e)) && !TC.test(norm(e))));
+    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme)/.test(norm(e)) && !TC.test(norm(e))));
     const metin = (d.body ? d.body.textContent : "").replace(/\s+/g, " ");
     const m = metin.match(/gönder\s+(.*?)\s+(S\d+)\s+Müşteri\s+(.*?)\s+İlgili/);
     return { pid, proje: m ? m[1] : "", projeNo: m ? m[2] : "S" + pid, musteri: m ? m[3] : "", alanlar: gerekli };
@@ -723,6 +734,8 @@
     <div style="margin-bottom:12px"><b>1. CRM projeleri</b><br>
       <label><input type="checkbox" data-k="tum"> Proje Türü filtresiz (tüm aktif projeler)</label>
       <label style="margin-left:10px"><input type="checkbox" data-k="yeniden"> Önbelleği yenile</label><br>
+      <span style="color:#52606d">Yalnız hekim projeleri CRM'de ayrı bir Proje Türü'nde; türün adı eklenene kadar onları da görmek için "filtresiz" kutusunu işaretleyin.</span><br>
+      CRM görev saati birimi: <select data-k="birim"><option value="">Bilinmiyor (süre farkı işaretlenmez)</option><option value="dk">Dakika</option><option value="saat">Saat</option></select><br>
       <button data-k="crm" style="margin-top:6px;background:#1f3a5f;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer">CRM projelerini oku</button>
       <button data-k="dur" disabled style="margin-top:6px;border:1px solid #9aa5b1;background:#fff;border-radius:6px;padding:6px 10px">Durdur</button>
       <span data-k="crmdurum" style="margin-left:6px;color:#52606d"></span></div>
@@ -741,6 +754,7 @@
   </div>`;
   document.body.appendChild(kutu);
   const $ = k => kutu.querySelector(`[data-k="${k}"]`);
+  try { $("birim").value = localStorage.getItem(A_BIRIM) || ""; } catch (e) { /* tarayıcı alanı kapalı */ }
   const durumYaz = t => { $("durum").textContent = t; };
   $("kapat").onclick = () => { kutu.style.display = "none"; };
 
@@ -800,10 +814,10 @@
       if (!jsonYaz(A_CRM, ob)) durumYaz("Uyarı: önbellek kaydedilemedi (tarayıcı alanı dolu); bir sonraki okuma yavaş olur.");
       crm = sonuc.map(crmKaydi);
       const sicilsiz = crm.filter(c => !c.sicil).length;
-      const sureYok = ["igu", "ih", "dsp"].filter(r => !crm.some(c => c.sureEtiket[r]));
+      const sureYok = ["igu", "ih"].filter(r => !crm.some(c => c.sureEtiket[r]));
       $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""}`;
       durumYaz(`CRM: ${crm.length} aktif proje. ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
-        (!crm.some(c => c.dspEtiket) ? "\nCRM'de DSP adı alanı bulunamadı; DSP sayfasında CRM kolonu boş kalır." : ""));
+        (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : ""));
     } catch (e) { durumYaz("Hata: " + e.message); }
     $("crm").disabled = false; $("dur").disabled = true; hazirMi();
   };
@@ -837,7 +851,8 @@
       if (esl.calisan < 0) uyarilar.push("Katip çalışan sayısı kolonu yok.");
       if ($("kuraluyari").style.display === "block") uyarilar.push($("kuraluyari").textContent.replace(/\s+/g, " ").trim());
       // Önce eski geçmişle karşılaştırılır, sonra bugünkü durum geçmişe eklenir.
-      const sonuc = raporHazirla(crm, ks, { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar });
+      localStorage.setItem(A_BIRIM, $("birim").value);
+      const sonuc = raporHazirla(crm, ks, { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value });
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sonuc.sayfalar, sonuc.vurgu);
       const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
       if (!jsonYaz(A_GECMIS, yeniG)) uyarilar.push("Geçmiş kaydedilemedi");
