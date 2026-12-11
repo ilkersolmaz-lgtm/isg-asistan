@@ -2135,6 +2135,46 @@
       const b = pkBirlestir(ps, hs);
       return { kisiler: b.kisiler.map(tcEkle), kaynak: "Katip İSG Personel Sözleşme Süreci ve İSG Hizmet Sözleşmeleri sayfaları", bek: b.bekSahipsiz, esl: b.eslesmeyen };
     }
+    // Otomatik sayfa geçişi (İlker, 11 Aralık 22:12: "Kendisi geçsin"). Yalnız tablonun "sonraki sayfa" tuşuna basılır; başka hiçbir
+    // Katip tuşuna dokunulmaz. Son sayfada (tuş yok ya da pasif) ya da sayfa değişmezse durur. Durdur tuşuyla kesilebilir.
+    const SONRAKI_SEC = [".p-paginator-next", ".ui-paginator-next", ".mat-mdc-paginator-navigation-next", ".mat-paginator-navigation-next", ".dx-next-button",
+      ".k-pager-nav.k-pager-next", "li.next > a", "li.page-next > a", ".paginate_button.next", "a.next", "button.next",
+      "[aria-label='Next Page']", "[aria-label='Next page']", "[aria-label='Sonraki Sayfa']", "[aria-label='Sonraki sayfa']", "[aria-label='Sonraki']", "[title='Sonraki Sayfa']", "[title='Sonraki sayfa']", "[title='Sonraki']"];
+    const pasifMi = e => !e || e.disabled || e.getAttribute("aria-disabled") === "true" || /(^|\s|-)disabled(\s|$)/.test(e.className && e.className.baseVal != null ? e.className.baseVal : String(e.className || ""))
+      || !!(e.closest("li") && /disabled/.test(e.closest("li").className || ""));
+    const okunanTablo = () => [...document.querySelectorAll("table")].find(t => !host.contains(t) && /^(hizmet|personel|ozet)$/.test(ktTabloTuru(basliklar(t)) || ""));
+    function sonrakiTus() {
+      const tablo = okunanTablo(); if (!tablo) return { yok: "Bu sayfada okunacak tablo yok." };
+      const aday = []; for (const sec of SONRAKI_SEC) for (const e of document.querySelectorAll(sec)) if (!host.contains(e) && !aday.includes(e)) aday.push(e);
+      // Tabloya en yakın olan seçilir: tuştan yukarı çıkıp tabloyu da içeren ilk kapsayıcı.
+      const uzaklik = e => { let k = e, n = 0; while (k && n < 8) { if (k.contains(tablo)) return n; k = k.parentElement; n++; } return 99; };
+      aday.sort((a, b) => uzaklik(a) - uzaklik(b));
+      const e = aday.find(x => uzaklik(x) < 99);
+      return e ? { e, tablo } : { yok: "Sonraki sayfa tuşu bulunamadı; sayfaları elle çevirin, panel yine ekler." };
+    }
+    const ilkSatir = t => { const r = t && [...t.rows].find(tr => !tr.querySelector("th")); return r ? r.textContent.replace(/\s+/g, " ").trim() : ""; };
+    let gezDur = false, geziyor = false, ktSon = ["", false];
+    async function tumSayfalar(durum) {
+      if (geziyor) return; geziyor = true; gezDur = false;
+      let sayfa = 1; ktTara();
+      try {
+        while (!gezDur && sayfa < 300) {
+          const s = sonrakiTus();
+          if (s.yok) { durum(sayfa > 1 ? `${sayfa} sayfa okundu. ${s.yok}` : s.yok, sayfa === 1); break; }
+          if (pasifMi(s.e)) { durum(`Son sayfaya gelindi: ${sayfa} sayfa okundu.`); break; }
+          const once = ilkSatir(s.tablo);
+          durum(`${sayfa}. sayfa okundu, sonrakine geçiliyor… (Durdur ile kesebilirsiniz)`);
+          s.e.click();
+          let degisti = false;
+          for (let i = 0; i < 60 && !gezDur; i++) { await new Promise(r => setTimeout(r, 250)); const t = okunanTablo(); if (t && ilkSatir(t) && ilkSatir(t) !== once) { degisti = true; break; } }
+          if (gezDur) break;
+          await new Promise(r => setTimeout(r, 300));
+          if (!degisti) { durum(`Sayfa 15 saniyede değişmedi; ${sayfa} sayfada durdu. Son sayfa olabilir.`, true); break; }
+          sayfa++; ktTara();
+        }
+        if (gezDur) durum(`Durduruldu: ${sayfa} sayfa okundu.`);
+      } finally { geziyor = false; ktTara(); }
+    }
     function ktCiz() {
       const el = $("kt"); if (!el) return;
       const ps = Object.values(kt.ps), hs = Object.values(kt.hs), sic = Object.values(ktG.s).filter(x => x.c.some(e => e[0] === ktGun())).length;
@@ -2143,11 +2183,13 @@
         <div class="r">Personel sözleşmeleri: ${ps.length} satır, ${ps.filter(x => x.durum === "devam").length} devam eden${kt.t.ps ? " · " + ktSaat(kt.t.ps) : ""}</div>
         <div class="r">Hizmet sözleşmeleri: ${hs.length} satır (${hs.filter(x => x.dur === "devam").length} devam, ${hs.filter(x => x.dur !== "devam").length} onayda bekleyen)${kt.t.hs ? " · " + ktSaat(kt.t.hs) : ""}</div>
         <div class="r">Çalışan sayısı: bugün ${sic} sicil${Object.keys(kt.oz).length ? ` · Kalan süre listesi: ${Object.keys(kt.oz).length} kişi` : ""}</div>
-        <div class="not">Katip'te Personel Sözleşme Süreci ile İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden sayfalarını açın ve sonraki sayfalara geçin; panel her sayfayı ekler, aynı satırı iki kez saymaz. Panel hiçbir tuşa basmaz.</div>
+        <div class="not">Katip'te Personel Sözleşme Süreci ile İSG Hizmet Sözleşmeleri › Onayda Bekleyen ve Devam Eden sayfalarını açın, "Tüm sayfaları oku"ya basın. Panel yalnız "sonraki sayfa" tuşuna basar, son sayfada durur; aynı satırı iki kez saymaz.</div>
+        <button class="d" data-k="ktgez">Tüm sayfaları oku</button><button class="d" data-k="ktdur">Durdur</button>
         <button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>
         <div class="r"><input type="month" data-k="ktay" value="${ay}"> <button class="d" data-k="ktayb">Aylık çalışan sayısını indir</button></div>
         <button class="d" data-k="ktsil">Personel ve hizmet satırlarını temizle</button><div class="not" data-k="ktdurum"></div>`;
-      const durum = (m, uy) => { const d = $("ktdurum"); d.textContent = m; d.className = "not" + (uy ? " uy" : ""); };
+      const durum = (m, uy) => { ktSon = [m, uy]; const d = $("ktdurum"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+      if (ktSon[0]) durum(ktSon[0], ktSon[1]);
       $("ktpers").onclick = async () => {
         const k = ktKisiler();
         if (!k.kisiler.length) return durum("Önce Katip › İSG Personel Sözleşme Süreci sayfasını açın; devam eden sözleşmeler okununca rapor hazır olur.", true);
@@ -2170,6 +2212,8 @@
           await ktIndir(`Calisan_Sayisi_${a}.xlsx`, wb); durum(`İndi: ${rows.length - 3} sicil.`);
         } catch (e) { durum(e.message, true); }
       };
+      $("ktgez").onclick = () => tumSayfalar(durum);
+      $("ktdur").onclick = () => { gezDur = true; };
       $("ktsil").onclick = () => { kt = { ps: {}, hs: {}, oz: {}, t: {} }; tcBellek.clear(); yaz(A_KT, kt); ktCiz(); };
     }
     ktCiz(); ktTara();
