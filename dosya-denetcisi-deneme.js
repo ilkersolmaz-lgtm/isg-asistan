@@ -44,7 +44,8 @@
     { alan: /^yillik calisma plani/, evrak: /yillik calisma|\bycp\b|yillik plan|\byp\b/, yil: [0, 1] },
     { alan: /^yillik egitim plani/, evrak: /yillik egitim|\byep\b|yillik plan|\byp\b/, yil: [0, 1] },
     { alan: /^yillik degerlendirme raporu/, evrak: /yillik degerlendirme|\bydr\b/, yil: [-1, 0] },
-    { alan: /^isg egitim katilim formlari/, evrak: /katilim|egitim formu|temel isg egitim|isg egitim/ , haric: /acil durum|risk|destek|temsilci/ },
+    // icerik: dosya adında bulunamazsa PDF'lerin içinde de aranır (İlker, 11 Aralık 23:19).
+    { alan: /^isg egitim katilim formlari/, evrak: /katilim|egitim formu|temel isg egitim|isg egitim/ , haric: /acil durum|risk|destek|temsilci/, icerik: "katilim" },
     { alan: /^egitim sertifikalari/, evrak: /sertifika|^[a-z ]+ \d{2} \d{2} \d{4} \d{2} \d{2} \d{4}( \d+)? pdf$/, haric: /acil|risk|plan|prosedur|analiz|egitim|atama|rapor|katip/ },
     { alan: /^sinav kagitlari/, evrak: /sinav|on test|son test/ },
     { alan: /^kkd zimmet/, evrak: /\bkkd\b|zimmet/ },
@@ -109,9 +110,93 @@
     });
     const metin = (d.body ? d.body.textContent : "").replace(/\s+/g, " ");
     const m = metin.match(/gönder\s+(.*?)\s+S\d+\s+Müşteri\s+(.*?)\s+İlgili/);
-    const dosyalar = [...html(evr).querySelectorAll("a")].map(a => a.textContent.replace(/\s+/g, " ").trim())
-      .filter(s => /\.[a-z0-9]{2,5}$/i.test(s));
-    return { pid, proje: m ? m[1] : "", musteri: m ? m[2] : "", alanlar, dosyalar: [...new Set(dosyalar)] };
+    const baglar = [...html(evr).querySelectorAll("a")].map(a => ({ ad: a.textContent.replace(/\s+/g, " ").trim(),
+      idr: +(((a.getAttribute("onclick") || "") + " " + (a.getAttribute("href") || "")).match(/idr=(\d+)/) || [])[1] || 0 }))
+      .filter(x => /\.[a-z0-9]{2,5}$/i.test(x.ad));
+    const dref = []; baglar.forEach(x => { if (x.idr && !dref.some(y => y.idr === x.idr)) dref.push(x); });
+    return { pid, proje: m ? m[1] : "", musteri: m ? m[2] : "", alanlar, dosyalar: [...new Set(baglar.map(x => x.ad))], dref };
+  }
+
+  // ---------- dosya içinde arama (yalnız okur: CRM'den dosyayı indirir, metnini tarayıcıda okur) ----------
+  // Eğitim katılım formu çoğu zaman "firma adı.pdf" gibi birleşik dosyaların içinde ya da başka adla yüklü.
+  // Adında bulunamayınca projenin PDF'leri açılır, her sayfanın başında katılım formu başlığı aranır.
+  // Taranmış (resim) PDF'lerde metin yoktur; bunlar okunamadı diye nota yazılır, OCR yapılmaz.
+  const ICERIK_MAX_DOSYA = 8, ICERIK_MAX_SAYFA = 40, ICERIK_MAX_MB = 30;
+  const ICERIK = {
+    katilim: {
+      bas: /egitim(e|i|ine)? katilim|katilim(ci)? (formu|listesi|tutanagi|cizelgesi|belgesi)|egitim (katilimci|tutanagi|katilim)|(is sagligi ve guvenligi|isg) egitim\w*( .{0,40})? katilim/,
+      tamBas: /(is sagligi ve guvenligi|isg) egitim/, tamGovde: /katilimci|katilan|katilim/,
+      haricBas: /acil durum ekip|risk degerlendirme ekib|destek eleman|calisan temsilci|yillik egitim plani|egitim plani|sertifika|checklist|kontrol listesi|ziyaret/
+    }
+  };
+  const sayfaUyar = (tur, t) => { const n = norm(t), b = n.slice(0, 600); if (tur.haricBas.test(n.slice(0, 300))) return false;
+    return tur.bas.test(b) || (tur.tamBas.test(b) && tur.tamGovde.test(n.slice(0, 4000))); };
+  let pdfjsHazir = null, pdfjsYok = false;
+  function pdfjsYukle() {
+    if (window.pdfjsLib) return Promise.resolve(true); if (pdfjsHazir) return pdfjsHazir;
+    pdfjsHazir = new Promise(res => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+      sc.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; res(true); } catch (e) { res(false); } };
+      sc.onerror = () => res(false); document.head.appendChild(sc); });
+    return pdfjsHazir.then(v => { if (!v) pdfjsYok = true; return v; });
+  }
+  async function pdfAl(idr) {
+    for (const u of ["/file/download.php?showpdf=1&idr=", "/file/download.php?idr="]) {
+      try { const r = await fetch(u + idr, { credentials: "include" }); if (!r.ok) continue; const ab = await r.arrayBuffer();
+        const h = new Uint8Array(ab.slice(0, 4)); if (h[0] === 0x25 && h[1] === 0x50 && h[2] === 0x44 && h[3] === 0x46) return ab; } catch (e) {}
+    }
+    return null;
+  }
+  // Bir dosyanın sayfa metinleri: { sayfa: [...], taranmis, hata }
+  async function pdfMetin(idr) {
+    const out = { sayfa: [], taranmis: false, hata: "" };
+    try {
+      if (!(await pdfjsYukle())) throw new Error("PDF okuyucu yüklenemedi");
+      const ab = await pdfAl(idr); if (!ab) throw new Error("PDF değil ya da indirilemedi");
+      if (ab.byteLength > ICERIK_MAX_MB * 1048576) throw new Error("dosya çok büyük");
+      const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(ab) }).promise;
+      const mx = Math.min(pdf.numPages, ICERIK_MAX_SAYFA);
+      for (let p = 1; p <= mx; p++) {
+        const tc = await (await pdf.getPage(p)).getTextContent(); out.sayfa.push(tc.items.map(i => i.str).join(" "));
+        if (p === 3 && !out.sayfa.some(t => t.replace(/\s+/g, "").length > 30)) { out.taranmis = true; break; }
+      }
+      if (!out.sayfa.some(t => t.replace(/\s+/g, "").length > 30)) out.taranmis = true;
+      try { pdf.destroy(); } catch (e) {}
+    } catch (e) { out.hata = String((e && e.message) || e).slice(0, 60); }
+    return out;
+  }
+  // Proje için içerik aramasını yapar, sonucu p.icerik[tür] = { t, bulunan: [{ad, sayfalar}], okunamayan: [ad] } olarak saklar.
+  async function icerikAra(p, tur, durdu) {
+    p.icerik = p.icerik || {};
+    if (p.icerik[tur] && Date.now() - p.icerik[tur].t < ONBELLEK_SAAT * 3600e3) return p.icerik[tur];
+    const sonuc = { t: Date.now(), bulunan: [], okunamayan: [], bakilan: 0 };
+    let dref = p.dref;
+    if (!dref) { try { const t = await al("/showdoclist.php?cid=" + p.pid + "&src=j");
+      dref = []; html(t).querySelectorAll("a").forEach(a => { const ad = a.textContent.replace(/\s+/g, " ").trim(); const m = ((a.getAttribute("onclick") || "") + " " + (a.getAttribute("href") || "")).match(/idr=(\d+)/);
+        if (m && /\.[a-z0-9]{2,5}$/i.test(ad) && !dref.some(y => y.idr === +m[1])) dref.push({ ad, idr: +m[1] }); }); p.dref = dref; } catch (e) { dref = []; } }
+    // Önce kurala uymayan (birleşik olabilecek) PDF'ler, sonra diğerleri; en son yüklenenler önce.
+    const pdfler = dref.filter(x => /\.pdf$/i.test(x.ad) && !/checklist|kontrol listesi/.test(norm(x.ad)));
+    const kuralsizMi = x => !KURALLAR.some(k => eslesenler(k, [x.ad]).length);
+    pdfler.sort((a, b) => (kuralsizMi(b) - kuralsizMi(a)) || (b.idr - a.idr));
+    for (const x of pdfler.slice(0, ICERIK_MAX_DOSYA)) {
+      if (durdu()) break;
+      const m = await pdfMetin(x.idr); sonuc.bakilan++;
+      if (m.hata || m.taranmis) { sonuc.okunamayan.push(x.ad + (m.taranmis ? " (taranmış)" : " (" + m.hata + ")")); continue; }
+      const sy = []; m.sayfa.forEach((t, i) => { if (sayfaUyar(ICERIK[tur], t)) sy.push(i + 1); });
+      if (sy.length) sonuc.bulunan.push({ ad: x.ad, sayfalar: sy });
+    }
+    if (pdfler.length > ICERIK_MAX_DOSYA) sonuc.fazla = pdfler.length - ICERIK_MAX_DOSYA;
+    p.icerik[tur] = sonuc; return sonuc;
+  }
+  const aralik = l => { const o = []; let i = 0; while (i < l.length) { let j = i; while (j + 1 < l.length && l[j + 1] === l[j] + 1) j++; o.push(i === j ? "" + l[i] : l[i] + "-" + l[j]); i = j + 1; } return o.join(", "); };
+  // Denetimden önce: içerik araması gereken alanlar (durum işaretli, adında dosya yok) için PDF'leri oku.
+  async function icerikHazirla(p, durdu) {
+    if (!icerikAcik()) return;
+    for (const [etiket, deger] of Object.entries(p.alanlar)) {
+      if (!durumOf(deger) || ATLA.test(norm(etiket))) continue;
+      const k = kuralBul(etiket); if (!k || !k.icerik) continue;
+      if (eslesenler(k, p.dosyalar).length) continue;
+      await icerikAra(p, k.icerik, durdu);
+    }
   }
 
   // ---------- karşılaştırma ----------
@@ -126,6 +211,14 @@
       const kural = kuralBul(etiket);
       if (!kural) { kuralsiz.push(etiket); continue; }
       let ev = eslesenler(kural, p.dosyalar), notlar = [];
+      const ic = !ev.length && kural.icerik && p.icerik && p.icerik[kural.icerik];
+      if (ic) {                             // adında yok; dosyaların içinde arandı
+        ic.bulunan.forEach(b => ev.push(b.ad + " › sayfa " + aralik(b.sayfalar)));
+        if (ic.bulunan.length) notlar.push("Dosya adında yok, içinde bulundu");
+        else if (ic.bakilan) notlar.push(ic.bakilan + " PDF'in içine bakıldı, bulunamadı");
+        if (ic.okunamayan.length) notlar.push("İçi okunamadı (elle bakın): " + ic.okunamayan.slice(0, 3).join(", ") + (ic.okunamayan.length > 3 ? " …" : ""));
+        if (ic.fazla) notlar.push(ic.fazla + " PDF'e daha bakılmadı");
+      }
       if (kural.yil) {                      // yıllık evrakta yalnızca geçerli yılın dosyası sayılır
         const gecerli = kural.yil.map(f => String(yil + f));
         const eski = ev.filter(f => !gecerli.some(y => f.includes(y)) && /20\d\d/.test(f));
@@ -137,7 +230,7 @@
       else if (durum === "İmza / Onay Bekliyor" && ev.length) { tur = "İmza/Onay bekliyor, evrak yüklü"; oncelik = 3; notlar.push("Yüklü evrakta imzalar tamamlanmış olabilir"); }
       else if (durum === "İmza / Onay Bekliyor" && !ev.length) { tur = "İmza/Onay bekliyor, evrak yok"; oncelik = 4; }
       if (!tur) continue;
-      if (!ev.length && birlesik.length) notlar.push("Birleşik dosyada olabilir: " + birlesik.slice(0, 2).join(", "));
+      if (!ev.length && birlesik.length && !ic) notlar.push("Birleşik dosyada olabilir: " + birlesik.slice(0, 2).join(", "));
       bulgular.push({ etiket, durum, tur, oncelik, evrak: ev.slice(0, 4).join(" | "), not: notlar.join(" · ") });
     }
     return { bulgular, kuralsiz };
@@ -175,6 +268,7 @@
     <label>Uzman: <input data-k="uzman" placeholder="boş = tümü"></label>
     <label><input type="checkbox" data-k="kapsam"> Kapsam Dışı projeler de</label>
     <label><input type="checkbox" data-k="yeniden"> Önbelleği yok say</label>
+    <label title="Adında bulunamayan eğitim katılım formunu projenin PDF'lerinin içinde arar. Tarama uzar."><input type="checkbox" data-k="icerik" checked> Eğitim katılım formunu dosyaların içinde de ara</label>
     <button class="d ana" data-k="basla">Taramayı başlat</button>
     <button class="d" data-k="dur" disabled>Durdur</button>
     <button class="d" data-k="indir" disabled>Excel (CSV) indir</button>
@@ -198,6 +292,9 @@
   const durumYaz = m => { $("durum").textContent = m; document.title = "⏳ " + m; };
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   $("uzman").value = localStorage.getItem(OB_ANAHTAR + "_uzman") || "";
+  $("icerik").checked = localStorage.getItem(OB_ANAHTAR + "_icerik") !== "0";
+  $("icerik").onchange = () => localStorage.setItem(OB_ANAHTAR + "_icerik", $("icerik").checked ? "1" : "0");
+  function icerikAcik() { return $("icerik").checked; }
 
   let durdur = false, satirlar = [], calisiyor = false;
   const baslikEski = document.title;
@@ -239,6 +336,7 @@
             const kapsamDisi = /kapsam disi/.test(norm(uzman));
             if ((kapsamDisi && !kapsamDahil) || (uzmanFiltre && !norm(uzman).includes(uzmanFiltre))) atlandi++;
             else {
+              try { await icerikHazirla(p, () => durdur); ob[pid] = { t: ob[pid] ? ob[pid].t : Date.now(), p }; } catch (e) {}
               const { bulgular, kuralsiz } = denetle(p);
               kuralsiz.forEach(k => kuralsizTum.add(k));
               bulgular.forEach(b => satirlar.push(Object.assign({ pid, proje: p.proje, musteri: p.musteri, uzman: kapsamDisi ? "Kapsam Dışı" : uzman,
@@ -252,7 +350,8 @@
       await Promise.all(Array.from({ length: ESZAMANLI }, isci));
       obYaz(ob);
       ciz(bitti - atlandi, kuralsizTum.size);
-      durumYaz((durdur ? "Durduruldu" : "Bitti") + `: ${bitti}/${ids.length} proje okundu, ${bitti - atlandi} proje denetlendi, ${satirlar.length} bulgu.`);
+      durumYaz((durdur ? "Durduruldu" : "Bitti") + `: ${bitti}/${ids.length} proje okundu, ${bitti - atlandi} proje denetlendi, ${satirlar.length} bulgu.`
+        + (pdfjsYok ? " PDF okuyucu yüklenemedi; dosyaların içinde arama yapılamadı." : ""));
       document.title = (durdur ? "⏸ " : "✅ ") + "Dosya denetimi";
       setTimeout(() => { document.title = baslikEski; }, 15000);
     } catch (e) { durumYaz("Hata: " + e.message); }
@@ -275,5 +374,5 @@
   $("dur").onclick = () => { durdur = true; durumYaz("Durduruluyor…"); };
   $("indir").onclick = csvIndir;
   $("kapat").onclick = () => { kutu.style.display = "none"; };
-  window.__dosyaDenetcisi = { goster: () => { kutu.style.display = "flex"; }, _denetle: denetle, _norm: norm, _kural: kuralBul };
+  window.__dosyaDenetcisi = { goster: () => { kutu.style.display = "flex"; }, _denetle: denetle, _norm: norm, _kural: kuralBul, _sayfaUyar: t => sayfaUyar(ICERIK.katilim, t), _icerikAra: icerikAra };
 })();
