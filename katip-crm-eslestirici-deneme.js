@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.18-deneme";
+  const SURUM = "0.19-deneme";
   const SICIL_UZUNLUK = 26;
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
@@ -718,9 +718,9 @@
 
     // M3: süre kontrolü (2. aşama). Asgari süre koddaki MEVZUAT tablosundan: çalışan × dakika, büyük işyerinde tam zamanlı kişi.
     const sk = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM proje sınıfı", "Katip sınıfı",
-      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Süreye denk gelen çalışan", "Fark (dk)", "Not"]];
+      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Süreye denk gelen çalışan", "Fark (dk)", "Not", "Katip sözleşme durumu"]];
     const M = mevz(K);
-    const skSatir = [];
+    const skSatir = [], cekSay = { satir: 0, igu: 0, ih: 0, dsp: 0 };
     for (const { c, k } of E.eslesen) {
       const ger = gerekliRoller(c, k.calisan, K, k.tehlike);
       for (const r of ROLLER) {
@@ -730,6 +730,8 @@
         const a = asgariGorev(r, sinif, k.calisan, M);
         const ks = rolSure(k, r);
         const ham = [c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan];
+        const od = onayDurumu(null, k, r);
+        const onayMetin = od.ds === "aktif" ? "Onaylı" : od.ds === "bekliyor" ? "Onay bekliyor" : od.ds === "sonlanmis" ? "Sonlanmış" : "Bilinmiyor";
         if (k.calisan == null || !a || ks == null) {
           if (ger[r]) skSatir.push([9, "Hesaplanamadı", ...ham, "", ks, "", "",
             [k.calisan == null ? "çalışan sayısı yok" : "", !a ? "tehlike sınıfı yok ya da bu rol için kural yok" : "", ks == null ? "Katip süresi yok" : ""].filter(Boolean).join(", ")]);
@@ -757,13 +759,17 @@
           if (cokTaseron) not = `Katip'te ${TEHLIKE_AD[k.tehlike]} görünüyor ama CRM'de çok tehlikeli projeye bağlı: gerekli ${asgari} dk (çok tehlikeli), Katip'te ${ks} dk. Aşağı çekme listesinden çıkarın, süreyi yukarı güncelleyin.`;
         }
         else if (fark > 0 && cokTaseron) { durum = "Fazla ama aşağı çekilmez"; sira = 4; not = "CRM'de çok tehlikeli proje; Katip'te " + TEHLIKE_AD[k.tehlike] + ". Süre proje sınıfına göre kalır. Katip Otomasyonu'nun aşağı çekme listesinde bu firmanın seçimini kaldırın."; }
-        else if (fark > 0) { durum = "Fazla: asgariye çekilebilir"; sira = 2; not = "Yalnız otomatik güncelleme onayı olanlar seçilir (Katip'te kontrol edin)"; }
+        // Aşağı çekme (İlker, 11 Aralık): Katip'te proje proje, sicil üzerinden; yalnız sözleşmesi onaylı ve otomatik güncelleme onayı olanlar.
+        else if (fark > 0 && od.ds === "aktif") { durum = "Fazla: asgariye çekilebilir"; sira = 2; not = `Onaylı sözleşme: ${ks} dk → ${asgari} dk (${fark} dk iner). Katip'te otomatik güncelleme onayı varsa "Asgari süreye çek"; onayı yoksa işyeri de onaylamalı, şimdilik dokunmayın.`; }
+        else if (fark > 0) { durum = "Fazla ama sözleşme onaylı değil: şimdilik çekmeyin"; sira = 4; not = `Katip'te sözleşme durumu: ${onayMetin}. Sözleşme onaylanınca ${asgari} dk'ya çekilebilir.`; }
         else { durum = "Uygun"; sira = 5; if (cokTaseron) not = "Çok tehlikeli proje taşeronu: süre proje sınıfına göre hesaplandı"; }
-        skSatir.push([sira, durum, ...ham, asgari, ks, denk, fark, not]);
+        skSatir.push([sira, durum, ...ham, asgari, ks, denk, fark, not, onayMetin]);
+        if (sira === 2) { cekSay.satir++; cekSay[r] += fark; }
       }
     }
-    skSatir.sort((a, b) => a[0] - b[0]).forEach(s => sk.push(s.slice(1)));
-    sk.forEach((s, i) => { if (i && /^Yetersiz/.test(s[0])) isaret("Süre Kontrolü", i, 0, "kirmizi"); else if (i && /aşağı çekilmez/.test(s[0])) isaret("Süre Kontrolü", i, 0); });
+    // Çekilebilirler sicil sırasıyla: İlker Katip'te sicil sicil ilerliyor.
+    skSatir.sort((a, b) => a[0] - b[0] || (a[0] === 2 ? String(a[5]).localeCompare(String(b[5])) : 0)).forEach(s => sk.push(s.slice(1)));
+    sk.forEach((s, i) => { if (i && /^Yetersiz/.test(s[0])) isaret("Süre Kontrolü", i, 0, "kirmizi"); else if (i && /aşağı çekilmez|onaylı değil/.test(s[0])) isaret("Süre Kontrolü", i, 0); else if (i && /çekilebilir/.test(s[0])) isaret("Süre Kontrolü", i, 0, "gri"); });
     sayfalar.push({ ad: "Süre Kontrolü", satirlar: sk });
 
     // M5: atama süzgeci (2. aşama)
@@ -1032,7 +1038,7 @@
 
     return { sayfalar, vurgu, E, sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length,
       bayi: { cikarilan: bayiDisi.length, projeler: crmList.filter(bayiMi).length, etiketler: bayiEtiketler, okunmamis: crmList.filter(c => !c.bayiOkundu).length },
-      cuSay: cuS.length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay,
+      cuSay: cuS.length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay, asagiCek: cekSay,
       bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
   }
 
@@ -1050,7 +1056,7 @@
     "Sözleşme Durumu": { renk: "FF2F5597", aciklama: "Onaylı atamalar şantiye sırasıyla: sözleşme çekilebilir mi, onay mı bekliyor.",
       lejant: [["kirmizi", "Not kolonunda: uyuşmazlık, Katip'te onaylı ama CRM'de kişi adı yok"], ["sari", "Sonuçta: kontrol et. CRM müşteri adında: ad başka şantiyenin"]] },
     "Süre Kontrolü": { renk: "FF2F5597", aciklama: "Katip'teki görev süresi mevzuattaki asgari süreyle karşılaştırılır (çalışan sayısı × dakika; tablo Özet sayfasında). \"Süreye denk gelen çalışan\": sözleşmedeki süre kaç çalışana göre yapılmış. Bu sayı Katip'teki çalışandan azsa çalışan sayısı artmış, süre yükseltilmeli.",
-      lejant: [["kirmizi", "Yetersiz: Katip'te süre asgarinin altında, yukarı güncellenecek"], ["sari", "Fazla ama aşağı çekilmez (çok tehlikeli proje taşeronu)"]] },
+      lejant: [["kirmizi", "Yetersiz: Katip'te süre asgarinin altında, yukarı güncellenecek"], ["gri", "Fazla: asgariye çekilebilir (sözleşme onaylı; sicil sırasıyla)"], ["sari", "Fazla ama çekilmez: çok tehlikeli proje taşeronu ya da sözleşme onaylı değil"]] },
     "Haftalık Kontrol": { renk: "FF548235", aciklama: "Bu hafta yapılacaklar, proje başına tek satır. Üstteki tablo kaç projede ne yapılacağını rol bazında sayar.",
       lejant: [["kirmizi", "Yapılacak atama: atama yap, düşen ya da sonlanan atamayı yeniden yap"], ["sari", "Kontrol et: CRM ile Katip farklı"], ["gri", "Bilgi: işlem gerekmez"]] },
     "Tüm Atamalar": { renk: "FF7F7F7F", aciklama: "Eşleşen her projede Uzman, Hekim ve DSP için Katip ile CRM yan yana (başvuru listesi).",
@@ -1197,6 +1203,7 @@
       ["ÖNE ÇIKANLAR", ""],
       ["Atanacak", `${a.firma || 0} firma: ${a.igu || 0} uzman, ${a.ih || 0} hekim, ${a.dsp || 0} DSP ataması`],
       ["Katip–CRM uyuşmazlığı", `${n.uyusmaz || 0} satır, ${n.uyusmazKirmizi || 0} tanesi kırmızı`],
+      ...(n.asagiCek ? [["Asgariye çekilebilir", `${n.asagiCek.satir} onaylı sözleşme (Süre Kontrolü, sicil sırasıyla); inecek süre: uzman ${n.asagiCek.igu} dk, hekim ${n.asagiCek.ih} dk, DSP ${n.asagiCek.dsp} dk. Yalnız otomatik güncelleme onayı olanlar çekilir; çok tehlikeli proje taşeronları bu sayıda yok.`]] : []),
       ["CRM'de düzeltilecek alan", n.cuSay != null ? n.cuSay : ""],
       ["Bayi referans kanalı", bayiMetin],
       ["Eşleşmeyen", `${n.crmYalniz || 0} CRM projesi Katip'te yok, ${n.katipYalniz || 0} Katip sicili CRM'de yok`],

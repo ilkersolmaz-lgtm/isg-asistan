@@ -152,6 +152,23 @@ t("Uyuşmazlıklar sayfası: Katip–CRM isim ve süre farkı renkli listelenir"
   assert.ok(yok.some(x => /Farklı kişi/.test(x[0])) && yok.some(x => /birimi seçilmediği/.test(x[0])), "birim yokken yalnız isimler");
 });
 
+t("Süre kontrolü: aşağı çekme yalnız onaylı sözleşmede, sicil sırasıyla; Özet'te inecek süre", () => {
+  if (!DEN) return;
+  const pr = (id, sc) => C.crmKaydi(crmProje(id, sc, { "Proje Türü": "İş Güvenliği Uzmanı", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "15" }));
+  const ka = C.katipKayitlari([
+    [S(32), "B ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 400, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(31), "A ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 360, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(33), "C ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 400, "Onay Bekleniyor", "", "", "", "", "", "", ""]], esl);
+  const r = C.raporHazirla([pr(132, S(32)), pr(131, S(31)), pr(133, S(33))], ka, { tarih: "2026-12-11" });
+  const sk = r.sayfalar.find(x => x.ad === "Süre Kontrolü").satirlar;
+  const cek = sk.filter(x => x[0] === "Fazla: asgariye çekilebilir");
+  assert.deepStrictEqual(cek.map(x => x[4]), [S(31), S(32)], "sicil sırasıyla");
+  assert.strictEqual(cek[1][14], "Onaylı"); assert.match(cek[1][13], /400 dk → 300 dk \(100 dk iner\)/);
+  const bek = sk.find(x => x[4] === S(33)); assert.match(bek[0], /onaylı değil/); assert.strictEqual(bek[14], "Onay bekliyor");
+  assert.deepStrictEqual(r.sayilar.asagiCek, { satir: 2, igu: 160, ih: 0, dsp: 0 });
+  const oz = C.sadelestir(r).sayfalar.find(x => x.ad === "Özet").satirlar;
+  assert.ok(oz.some(x => x[0] === "Asgariye çekilebilir" && /2 onaylı sözleşme.*uzman 160 dk/.test(x[1])));
+});
 t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İşyeri Hekimi, Diğer Sağlık Personeli)", () => {
   const g = tur => C.gerekliRoller(C.crmKaydi(crmProje(200, S(20), { "Proje Türü": tur, "Proje Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "5" })), 5);
   const ozet = r => [r.igu, r.ih, r.dsp];
