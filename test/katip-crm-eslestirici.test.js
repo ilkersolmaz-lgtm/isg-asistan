@@ -381,24 +381,24 @@ const atS = n => at3.filter(r => r[2] === S(n));
 t("Atanacaklar: Katip düzeninde, ikinci sayfa, T.C. yok", () => {
   assert.strictEqual(r3.sayfalar[1].ad, "Atanacaklar");
   assert.deepStrictEqual(at3[0].slice(0, 3), ["Sonuç", "Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No"]);
-  assert.deepStrictEqual(at3[0].slice(-6), ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Açıklama"]);
+  assert.deepStrictEqual(at3[0].slice(-7), ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Hizmet kapsam alanı", "Açıklama"]);
   assert.ok(!JSON.stringify(r3.sayfalar).match(/1000000000\d/), "T.C. hiçbir sayfada yok");
 });
 t("Atanacaklar: yalnız hekim alan yerde kırmızı uzman sayılmaz; OSGB'de sayılır ve son sözleşme tarihi yazar", () => {
   assert.strictEqual(atS(61).length, 0);
-  const x = atS(62)[0]; assert.strictEqual(x[0], "Atanacak"); assert.strictEqual(x[L3 - 6], "Uzman");
-  assert.match(x[L3 - 5], /05\.12\.2026.*süresi içinde onaylanmadı/); assert.match(x[L3 - 1], /CRM'de Uzman: Eski Uzman/);
+  const x = atS(62)[0]; assert.strictEqual(x[0], "Atanacak"); assert.strictEqual(x[L3 - 7], "Uzman");
+  assert.match(x[L3 - 6], /05\.12\.2026.*süresi içinde onaylanmadı/); assert.match(x[L3 - 1], /CRM'de Uzman: Eski Uzman/);
   assert.ok(r3.vurgu.Atanacaklar.some(([r, c, k]) => r === at3.indexOf(x) && c === 6 && k === "kirmizi"), "uzman hücresi kırmızı");
 });
 t("Atanacaklar: çok tehlikeli 12 çalışanda DSP atanacak; onay bekleyen uzman/hekim atanacak sayılmaz", () => {
-  const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 6], "DSP"); assert.match(x[0][L3 - 1], /Katip'in de notu/);
+  const x = atS(63); assert.strictEqual(x.length, 1); assert.strictEqual(x[0][L3 - 7], "DSP"); assert.match(x[0][L3 - 1], /Katip'in de notu/);
 });
 t("Atanacaklar: CRM'de DSP yazıp kural istemiyorsa Kontrol et; çalışanı 0'a düşen firma listelenmez; sicili Katip'te olmayan atanacak", () => {
   const d = atS(65); assert.strictEqual(d.length, 1); assert.strictEqual(d[0][0], "Kontrol et"); assert.match(d[0][L3 - 1], /kural DSP gerektirmiyor/);
   assert.strictEqual(atS(66).length, 0);
-  const y = atS(67)[0]; assert.strictEqual(y[0], "Atanacak"); assert.strictEqual(y[L3 - 6], "Uzman + Hekim"); assert.match(y[L3 - 1], /Atama Durumu listesinde yok/);
+  const y = atS(67)[0]; assert.strictEqual(y[0], "Atanacak"); assert.strictEqual(y[L3 - 7], "Uzman + Hekim"); assert.match(y[L3 - 1], /Atama Durumu listesinde yok/);
   const kx = atS(64)[0]; assert.strictEqual(kx[0], "Kontrol et"); assert.match(kx[L3 - 1], /CRM'de bu sicille aktif proje yok/);
-  assert.deepStrictEqual(r3.sayilar.atanacak, { firma: 3, igu: 2, ih: 1, dsp: 1, kontrol: 2 });
+  assert.deepStrictEqual(r3.sayilar.atanacak, { firma: 3, igu: 2, ih: 1, dsp: 1, kontrol: 2, bolgeBos: 0 });
 });
 t("CRM Uyarıları: boş Proje Türü, çalışan farkı ve Katip'te olmayan sicil yazılır", () => {
   const c = [proje(98, S(62), "Uyarı Müşteri", { "Proje Türü": "", "Çalışan Sayısı": "18", "Tehlike Sınıfı": "Az Tehlikeli" }), proje(99, S(68), "Yok Müşteri", { "Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "2" })];
@@ -406,6 +406,26 @@ t("CRM Uyarıları: boş Proje Türü, çalışan farkı ve Katip'te olmayan sic
   assert.ok(cu.some(r => r[1] === "P98" && r[4] === "Proje Türü"));
   assert.ok(cu.some(r => r[1] === "P98" && r[4] === "Çalışan Sayısı" && r[5] === 18 && r[6] === 20));
   assert.ok(cu.some(r => r[1] === "P99" && /Katip Excel'inde yok/.test(r[7])));
+});
+t("Bölge: Hizmet Kapsam Alanı'nda NAZTEKNİK geçen ve boş olanlar ana raporda, diğerleri Diğer Bölgeler sayfasında", () => {
+  const bol = (id, v) => { const c = crm3.find(x => x.pid === "P" + id) || crm3[0]; return Object.assign({}, c, { bolge: v, bolgeEtiket: "Hizmet Kapsam Alanı" }); };
+  assert.strictEqual(C.bolgeDurumu({ bolge: "Naztekni̇k Bölgesi" }, "NAZTEKNİK"), "ic");
+  assert.strictEqual(C.bolgeDurumu({ bolge: "NAZTEKNIK BOLGESI" }, "naztekni̇k"), "ic");
+  assert.strictEqual(C.bolgeDurumu({ bolge: "NAZ TEKNİK" }, "NAZTEKNİK"), "ic");
+  assert.strictEqual(C.bolgeDurumu({ bolge: "Uydurma Bölge" }, "NAZTEKNİK"), "dis");
+  assert.strictEqual(C.bolgeDurumu({ bolge: "" }, "NAZTEKNİK"), "bos");
+  const liste = crm3.map((c, i) => Object.assign({}, c, { bolgeEtiket: "Hizmet Kapsam Alanı", bolge: c.sicil === S(67) ? "Uydurma Bölge" : c.sicil === S(62) ? "" : "NAZTEKNİK BÖLGESİ" }));
+  const r = C.raporHazirla(liste, ks3, { tarih: "2026-12-11", bolge: "NAZTEKNİK" });
+  assert.deepStrictEqual(r.sayfalar.slice(0, 3).map(s => s.ad), ["Özet", "Atanacaklar", "Diğer Bölgeler"]);
+  const ana = r.sayfalar[1].satirlar, dis = r.sayfalar[2].satirlar;
+  assert.ok(!ana.some(x => x[2] === S(67)), "diğer bölge ana sayfada yok");
+  assert.ok(dis.some(x => x[2] === S(67) && x[0] === "Atanacak" && x[x.length - 2] === "Uydurma Bölge"));
+  const bos = ana.find(x => x[2] === S(62)); assert.match(bos[bos.length - 2], /Boş/);
+  assert.strictEqual(r.sayilar.bolge.dis, 1); assert.strictEqual(r.sayilar.digerAtanacak.firma, 1); assert.strictEqual(r.sayilar.atanacak.bolgeBos, 1);
+  assert.ok(r.sayfalar[0].satirlar.some(x => x[0] === "Diğer bölgeler" && /1 proje/.test(x[1])));
+  const yok = C.raporHazirla(crm3, ks3, { tarih: "2026-12-11", bolge: "NAZTEKNİK" });
+  assert.ok(yok.sayfalar[0].satirlar.some(x => /bulunamadı/.test(x[1]))); assert.ok(!yok.sayfalar.some(s => s.ad === "Diğer Bölgeler"));
+  assert.strictEqual(C.crmKaydi({ pid: "1", alanlar: { "Hizmet Kapsam Alanı": "NAZTEKNİK BÖLGESİ" } }).bolge, "NAZTEKNİK BÖLGESİ");
 });
 t("sayfaAdlariOku: önceki Fuzul Excel'inden şantiye (sicil kökü) sayfa adları öğrenilir", () => {
   const m = C.sayfaAdlariOku([{ ad: "AVRASYA UYDURMA", aoa: [["Müşteri Adı", "Proje SGK Sicil No-1"], ["X", A(70, "000")], ["Y", A(70, "004")]] }, { ad: "Özet", aoa: [["a"]] }]);
