@@ -85,9 +85,10 @@ t("crmKaydi: alanlar okunur, Kapsam Dışı isim sayılmaz", () => {
   assert.strictEqual(c.kisi.igu, ""); assert.strictEqual(c.sicil, S(3)); assert.strictEqual(c.calisan, 0);
 });
 t("gerekliRoller: OSGB + çok tehlikeli + 10 ve üzeri çalışan = DSP gerekli", () => {
-  const r = C.gerekliRoller(crm[0], 53);
+  const c104 = crm.find(x => x.pid === 104); // CRM'de DSP alanı açılmamış
+  const r = C.gerekliRoller(c104, 53);
   assert.deepStrictEqual([r.igu, r.ih, r.dsp], [true, true, true]);
-  const r2 = C.gerekliRoller(crm[0], 9);
+  const r2 = C.gerekliRoller(c104, 9);
   assert.strictEqual(r2.dsp, false);
   const r3 = C.gerekliRoller(crm.find(x => x.pid === 105), 8);
   assert.deepStrictEqual([r3.igu, r3.ih], [true, false]);
@@ -112,6 +113,17 @@ t("crmKaydi: Uzman / Doktor Görev Saati süre alanı olarak okunur; fark yalnı
   assert.ok(!(saat.vurgu.Uzman || []).some(([, k]) => k === 9), "5 saat = 300 dk, fark yok");
   const dk = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "dk" });
   assert.ok(dk.vurgu.Uzman.some(([, k]) => k === 9), "5 dk ≠ 300 dk, fark işaretlenir");
+});
+
+t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İşyeri Hekimi, Diğer Sağlık Personeli)", () => {
+  const g = tur => C.gerekliRoller(C.crmKaydi(crmProje(200, S(20), { "Proje Türü": tur, "Proje Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "5" })), 5);
+  const ozet = r => [r.igu, r.ih, r.dsp];
+  assert.deepStrictEqual(ozet(g("OSGB")), [true, true, false]);
+  assert.deepStrictEqual(ozet(g("İş Güvenliği Uzmanı")), [true, false, false]);
+  assert.deepStrictEqual(ozet(g("İşyeri Hekimi")), [false, true, false], "yalnız hekim projesinde uzman eksik sayılmaz");
+  assert.deepStrictEqual(ozet(g("Diğer Sağlık Personeli")), [false, false, true]);
+  const alanli = C.crmKaydi(crmProje(201, S(21), { "Proje Türü": "OSGB", "Proje Tehlike Sınıfı": "Tehlikeli", "Çalışan Sayısı": "5", "Atanan Diğer Sağ. Per.": "" }));
+  assert.strictEqual(C.gerekliRoller(alanli, 5).dsp, true, "CRM'de DSP alanı açılmışsa DSP beklenir");
 });
 
 const rapor = C.raporHazirla(crm, katip, { tarih: "2026-12-11" });

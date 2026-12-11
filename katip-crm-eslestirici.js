@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.2";
+  const SURUM = "0.3";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -232,17 +232,18 @@
   // OSGB = uzman + hekim; çok tehlikeli ve eşik üstü çalışanda DSP de. Yalnız İSG = uzman, yalnız hekim = hekim.
   function gerekliRoller(c, katipCalisan, kurallar) {
     const K = kurallar || VARSAYILAN_KURALLAR;
+    // CRM "Proje Türü": OSGB = uzman + hekim; İş Güvenliği Uzmanı = uzman; İşyeri Hekimi = hekim; Diğer Sağlık Personeli = yalnız DSP (İlker, 11 Aralık).
     const t = norm(c.atamaTuru), pt = norm(c.projeTuru);
-    let igu = false, ih = false, kaynak = "";
-    if (t) { igu = /(\bigu\b|guvenlik|uzman|osgb)/.test(t); ih = /(hekim|doktor|\bih\b|osgb)/.test(t); kaynak = "OSGB Atama Türü"; }
-    else if (pt) {
-      if (/osgb/.test(pt)) { igu = ih = true; } else if (/(guvenlik|uzman)/.test(pt)) igu = true; else if (/(hekim|doktor)/.test(pt)) ih = true;
+    let igu = false, ih = false, yalnizDsp = false, kaynak = "";
+    if (pt && /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(pt)) {
+      if (/osgb/.test(pt)) { igu = ih = true; } else if (/(guvenlik|uzman)/.test(pt)) igu = true; else if (/(hekim|doktor)/.test(pt)) ih = true; else yalnizDsp = true;
       kaynak = "Proje Türü";
-    }
+    } else if (t) { igu = /(\bigu\b|guvenlik|uzman|osgb)/.test(t); ih = /(hekim|doktor|\bih\b|osgb)/.test(t); kaynak = "OSGB Atama Türü"; }
     if (/kapsam disi/.test(norm(c.ham && c.ham.igu))) igu = false;
     if (/(kapsam disi|gerekli degil)/.test(norm(c.ham && c.ham.ih))) ih = false;
     const n = katipCalisan != null ? katipCalisan : c.calisan;
-    const dsp = igu && ih && c.tehlike === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10);
+    // DSP: yalnız DSP projesi; ya da OSGB + çok tehlikeli + eşik üstü çalışan; ya da CRM'de "Atanan Diğer Sağ. Per." alanı açılmış (alan yalnız DSP atanacaksa açılır).
+    const dsp = yalnizDsp || (igu && ih && c.tehlike === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10)) || !!c.dspEtiket;
     return { igu, ih, dsp, kaynak };
   }
 
@@ -732,9 +733,8 @@
   <div style="padding:12px 14px;overflow:auto">
     <div data-k="kuraluyari" style="display:none;background:#fff4e5;border:1px solid #f0b429;border-radius:6px;padding:8px;margin-bottom:10px"></div>
     <div style="margin-bottom:12px"><b>1. CRM projeleri</b><br>
-      <label><input type="checkbox" data-k="tum"> Proje Türü filtresiz (tüm aktif projeler)</label>
+      <label><input type="checkbox" data-k="tum" checked> Tüm aktif projeler (yalnız hekim ve yalnız DSP projeleri de gelir)</label>
       <label style="margin-left:10px"><input type="checkbox" data-k="yeniden"> Önbelleği yenile</label><br>
-      <span style="color:#52606d">Yalnız hekim projeleri CRM'de ayrı bir Proje Türü'nde; türün adı eklenene kadar onları da görmek için "filtresiz" kutusunu işaretleyin.</span><br>
       CRM görev saati birimi: <select data-k="birim"><option value="">Bilinmiyor (süre farkı işaretlenmez)</option><option value="dk">Dakika</option><option value="saat">Saat</option></select><br>
       <button data-k="crm" style="margin-top:6px;background:#1f3a5f;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer">CRM projelerini oku</button>
       <button data-k="dur" disabled style="margin-top:6px;border:1px solid #9aa5b1;background:#fff;border-radius:6px;padding:6px 10px">Durdur</button>
@@ -812,11 +812,14 @@
       await Promise.all(Array.from({ length: ESZAMANLI }, isci));
       for (const k of Object.keys(ob)) if (!ids.includes(k)) delete ob[k];
       if (!jsonYaz(A_CRM, ob)) durumYaz("Uyarı: önbellek kaydedilemedi (tarayıcı alanı dolu); bir sonraki okuma yavaş olur.");
-      crm = sonuc.map(crmKaydi);
+      const tumu = sonuc.map(crmKaydi);
+      // Proje Türü OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli olanlar alınır; türü boş olan da alınır (atlanmaz, sorulur).
+      crm = tumu.filter(c => !norm(c.projeTuru) || /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(norm(c.projeTuru)));
+      const disarida = tumu.length - crm.length;
       const sicilsiz = crm.filter(c => !c.sicil).length;
       const sureYok = ["igu", "ih"].filter(r => !crm.some(c => c.sureEtiket[r]));
       $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""}`;
-      durumYaz(`CRM: ${crm.length} aktif proje. ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
+      durumYaz(`CRM: ${crm.length} aktif İSG projesi.${disarida ? ` ${disarida} proje İSG dışı türde olduğu için alınmadı.` : ""} ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
         (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : ""));
     } catch (e) { durumYaz("Hata: " + e.message); }
     $("crm").disabled = false; $("dur").disabled = true; hazirMi();
