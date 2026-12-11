@@ -1876,6 +1876,45 @@
 
   const jsonOku = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
   const jsonYaz = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+  // Seçilen Excel'ler bu tarayıcıda saklanır; CRM'de başka sayfada panel açılınca yeniden dosya istenmez (İlker, 11 Aralık).
+  // Büyük olduğu için IndexedDB kullanılır (yoksa localStorage). T.C. kolonları ve 11 haneli kimlik benzeri değerler saklanmadan önce silinir.
+  const IDB_AD = "katipCrm_v1", IDB_DEPO = "dosya";
+  const idbAc = () => new Promise((ok, red) => {
+    if (!window.indexedDB) return red(new Error("IndexedDB yok"));
+    const r = window.indexedDB.open(IDB_AD, 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(IDB_DEPO)) r.result.createObjectStore(IDB_DEPO); };
+    r.onsuccess = () => ok(r.result); r.onerror = () => red(r.error);
+  });
+  const dosyaYaz = async (k, v) => {
+    try {
+      const db = await idbAc();
+      await new Promise((ok, red) => { const t = db.transaction(IDB_DEPO, "readwrite"); t.objectStore(IDB_DEPO).put(v, k); t.oncomplete = ok; t.onerror = () => red(t.error); t.onabort = () => red(t.error); });
+      db.close(); try { localStorage.removeItem("katipCrm_v1_dosya_" + k); } catch (e) { /* */ } return true;
+    } catch (e) { return jsonYaz("katipCrm_v1_dosya_" + k, v); }
+  };
+  const dosyaOku = async k => {
+    try {
+      const db = await idbAc();
+      const v = await new Promise((ok, red) => { const r = db.transaction(IDB_DEPO).objectStore(IDB_DEPO).get(k); r.onsuccess = () => ok(r.result); r.onerror = () => red(r.error); });
+      db.close(); if (v != null) return v;
+    } catch (e) { /* localStorage'a bakılır */ }
+    return jsonOku("katipCrm_v1_dosya_" + k);
+  };
+  const tcSil = sayfalar => sayfalar.map(sf => {
+    const aoa = (sf.aoa || []).map(r => (r || []).slice()), kol = new Map();
+    aoa.slice(0, 25).forEach((r, i) => r.forEach((c, j) => { if (c != null && TC.test(norm(c)) && !kol.has(j)) kol.set(j, i); }));
+    aoa.forEach((r, i) => {
+      kol.forEach((bi, j) => { if (i > bi && j < r.length) r[j] = null; });
+      for (let j = 0; j < r.length; j++) {
+        if (r[j] == null) continue;
+        if (/^[1-9]\d{10}$/.test(String(r[j]).trim())) r[j] = null;
+        else if (typeof r[j] === "string") r[j] = r[j].replace(/(^|\D)[1-9]\d{10}(?!\d)/g, "$1…");
+      }
+    });
+    return Object.assign({}, sf, { aoa });
+  });
+  const saatYaz = t => { const d = new Date(t), z = n => String(n).padStart(2, "0"); return `${z(d.getDate())}.${z(d.getMonth() + 1)} ${z(d.getHours())}:${z(d.getMinutes())}`; };
+  const eskiMi = t => Date.now() - t > 864e5 ? " (1 günden eski, yenilemeniz önerilir)" : "";
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
   const scriptYukle = (src, kontrol) => new Promise(res => {
@@ -2273,7 +2312,7 @@
         <div class="satir"><button class="d d1" data-k="crm">CRM projelerini oku</button><button class="d d2" data-k="dur" disabled>Durdur</button><span class="not" data-k="crmdurum"></span></div></div>
       <div class="kart" data-kart="katip"><h3><i></i>Katip Excel'ini seçin</h3>
         <div class="not">Katip Otomasyonu › 4. Hizmet Alan İşyerleri İSG Sözleşme Durumu › Raporu Oluştur ve İndir. "Atama Durumu" sayfasında çalışan sayısı da vardır. Ya da Katip › Süreç Yönetimi › İSG Hizmet Sözleşmeleri sekmelerinin "Tümünü Dışa aktar" Excel'leri (birden çok seçilebilir; otomatik onay izni de okunur). T.C. kolonları okunmaz.</div>
-        <div class="satir"><input type="file" data-k="katipdosya" accept=".xlsx,.xls,.csv" multiple></div><div data-k="katipkolon" style="margin-top:8px"></div></div>
+        <div class="satir"><input type="file" data-k="katipdosya" accept=".xlsx,.xls,.csv" multiple></div><div class="not" data-k="katipdurum"></div><div data-k="katipkolon" style="margin-top:8px"></div></div>
       <div class="kart" data-kart="firma"><h3><i></i>Firmayı seçin</h3>
         <div class="satir" style="margin-top:0"><label class="ad">Firma</label><select data-k="grupfirma"></select><span class="not" data-k="gruptakvim"></span></div>
         <div class="satir"><label class="ad">Adlar (virgülle)</label><input data-k="grupad" style="width:230px"></div>
@@ -2281,7 +2320,7 @@
         <div class="satir"><label class="ad">Önceki Excel'i (bir kez)</label><input type="file" data-k="grupornek" accept=".xlsx,.xls"><span class="not" data-k="grupornekbilgi"></span></div></div>
       <div class="kart" data-kart="pers"><h3><i></i>Katip personel Excel'ini seçin</h3>
         <div class="not">Katip Otomasyonu › 3. Personellerin Kalan Dakikalarını Göster › Raporu İndir. T.C. kimlik no yalnız inen Excel'e geçer; araç saklamaz.</div>
-        <div class="satir"><input type="file" data-k="persdosya" accept=".xlsx,.xls,.csv"></div><div data-k="perskolon" style="margin-top:8px"></div></div>
+        <div class="satir"><input type="file" data-k="persdosya" accept=".xlsx,.xls,.csv"></div><div class="not" data-k="persdurum"></div><div data-k="perskolon" style="margin-top:8px"></div></div>
       <div class="kart" data-kart="ay"><h3><i></i>Ayı seçin</h3>
         <div class="not">Çalışan sayıları, Atama kontrolü raporu her alındığında bu tarayıcıda birikir.</div>
         <div class="satir"><input type="month" data-k="ay"><span class="not" data-k="gecmisbilgi"></span></div></div>
@@ -2324,7 +2363,7 @@
     $("crmozet").textContent = `Bölge: ${b || "tüm bölgeler"} · ${$("tum").checked ? "tüm aktif projeler" : "yalnız İSG proje türleri"} · görev saati: ${bi === "saat" ? "saat" : bi === "dk" ? "dakika" : "bilinmiyor"}. Değiştirmek için Ana menü › Ayarlar.`;
   };
   const menuOzet = () => {
-    const p = [crm ? `CRM: ${crm.length} proje okundu` : "CRM henüz okunmadı", katip ? `Katip Excel'i: ${katip.ad}` : "Katip Excel'i seçilmedi"];
+    const p = [crm ? `CRM: ${crm.length} proje${crmT ? ` (${saatYaz(crmT)})` : ""}` : "CRM henüz okunmadı", katip ? `Katip Excel'i: ${katip.ad}${katip.t ? ` (${saatYaz(katip.t)})` : ""}` : "Katip Excel'i seçilmedi"];
     $("menuozet").textContent = p.join(" · ");
   };
   const git = ad => {
@@ -2369,7 +2408,7 @@
   });
   ustBar.ondblclick = e => { if (!(e.target.closest && e.target.closest("button"))) { kucukYap(!kutu.classList.contains("kucuk")); panelKaydet(); } };
 
-  let crm = null, katip = null, pers = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR, crmBolge = null, crmDegisim = null;
+  let crm = null, katip = null, pers = null, crmT = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR, crmBolge = null, crmDegisim = null;
   const bugun = gun(new Date());
 
   (async () => {
@@ -2407,6 +2446,33 @@
     return { bi, basliklar, oku };
   }
 
+  // Proje Türü OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli olanlar alınır; türü boş olan da alınır (atlanmaz, sorulur).
+  const crmTuruMu = c => !norm(c.projeTuru) || /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(norm(c.projeTuru));
+  // Son tam okuma (A_LISTE) ve proje önbelleği (A_CRM) bu tarayıcıda saklı: CRM'de başka sayfada panel açılınca liste yeniden okunmaz (İlker, 11 Aralık).
+  function crmGeriYukle() {
+    const L = jsonOku(A_LISTE), ob = jsonOku(A_CRM);
+    if (!L || !L.ids || !ob) return false;
+    let an; try { an = JSON.parse(L.an); } catch (e) { return false; }
+    const bolgeAn = $("bolge").value.trim();
+    if ((an[1] || "") !== bolgeAn) { $("crmdurum").textContent = `Son okuma "${an[1] || "tüm bölgeler"}" için yapılmış; "${bolgeAn || "tüm bölgeler"}" için CRM'i yeniden okuyun.`; return false; }
+    const ids = Object.keys(L.ids), var_ = ids.filter(id => ob[id] && ob[id].p);
+    if (!var_.length || var_.length < ids.length * 0.9) return false;
+    $("tum").checked = !!an[0];
+    const suz = L.bolge && L.bolge.suzgec;
+    let tumu = var_.map(id => {
+      let p = Object.assign({}, ob[id].p, { _t: ob[id].t });
+      if (suz && !crmKaydi(p).bolge) p = Object.assign({}, p, { alanlar: Object.assign({}, p.alanlar, { [suz.etiket || "Hizmet Kapsam Alanı"]: suz.val }) });
+      return crmKaydi(p);
+    });
+    const disi = bolgeAn ? tumu.filter(c => bolgeDurumu(c, bolgeAn) === "dis").length : 0;
+    if (bolgeAn) tumu = tumu.filter(c => bolgeDurumu(c, bolgeAn) !== "dis");
+    crmBolge = L.bolge || (bolgeAn ? { an: bolgeAn, suzgec: null, liste: ids.length, tumSay: 0, disi } : null);
+    crmDegisim = L.degisim || null;
+    crm = tumu.filter(crmTuruMu); crmT = L.t;
+    $("crmdurum").textContent = `${crm.length} proje · son okuma ${saatYaz(L.t)}${eskiMi(L.t)}`;
+    $("crm").textContent = "CRM'i yeniden oku";
+    return true;
+  }
   $("crm").onclick = async () => {
     if (okunuyor) { durumYaz("CRM okuması zaten sürüyor. İlerleme bu kutuda ve düğmenin üstünde yazar; bitmesini bekleyin."); return; }
     okunuyor = true; durdur = false; $("crm").disabled = true; $("crm").textContent = "Okunuyor…"; $("dur").disabled = false; $("yeniden").disabled = true;
@@ -2483,15 +2549,17 @@
       if (bolgeAn) tumu = tumu.filter(c => bolgeDurumu(c, bolgeAn) !== "dis");
       crmBolge = bolgeAn ? { an: bolgeAn, suzgec: suz, liste: ids.length, tumSay, disi: bolgeDisi } : null;
       // Proje Türü OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli olanlar alınır; türü boş olan da alınır (atlanmaz, sorulur).
-      crm = tumu.filter(c => !norm(c.projeTuru) || /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(norm(c.projeTuru)));
+      crm = tumu.filter(crmTuruMu);
+      crmT = Date.now();
+      if (!durdur) { const L = jsonOku(A_LISTE); if (L) { L.bolge = crmBolge; L.degisim = crmDegisim; L.hata = hata; jsonYaz(A_LISTE, L); } }
       const disarida = tumu.length - crm.length;
       const sicilsiz = crm.filter(c => !c.sicil).length;
       const sureYok = ["igu", "ih"].filter(r => !crm.some(c => c.sureEtiket[r]));
-      $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""}`;
+      $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""} · ${saatYaz(crmT)}`;
       durumYaz(`CRM: ${crm.length} aktif İSG projesi.${disarida ? ` ${disarida} proje İSG dışı türde olduğu için alınmadı.` : ""} ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
         (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : "") + bolgeOzeti() + okumaOzeti);
     } catch (e) { durumYaz("Hata: " + e.message); }
-    okunuyor = false; $("crm").disabled = false; $("crm").textContent = "CRM projelerini oku"; $("dur").disabled = true; $("yeniden").disabled = false; if (!durdur) $("yeniden").checked = false; hazirMi();
+    okunuyor = false; $("crm").disabled = false; $("crm").textContent = crm ? "CRM'i yeniden oku" : "CRM projelerini oku"; $("dur").disabled = true; $("yeniden").disabled = false; if (!durdur) $("yeniden").checked = false; hazirMi();
   };
   $("dur").onclick = () => { durdur = true; };
   // "Önbelleği yenile" yanlışlıkla basılıp işi bozmasın: okuma sürerken kapalı, işaretlenince onay ister (İlker, 11 Aralık).
@@ -2514,13 +2582,13 @@
   // İSG Hizmet Sözleşmeleri sekmelerinin "Tümünü Dışa aktar" Excel'leri (Devam Eden, Onay Bekleyen, Asgari Süreden Fazla Atanan...).
   // Yalnız dışa aktarımlar seçilirse rapor canlı Katip verisiyle hazırlanır; Otomasyon Excel'i de varsa dışa aktarım otomatik onay iznini verir.
   const hizmetSayfasiMi = sf => (sf.aoa || []).slice(0, 15).some(r => (r || []).some(c => /(otomatik guncelleme onay|sozlesme surec id)/.test(norm(c))));
-  $("katipdosya").onchange = async e => {
-    const dosyalar = [...(e.target.files || [])]; if (!dosyalar.length) return;
-    try {
-      durumYaz("Katip Excel'i okunuyor…");
+  // Okunmuş (T.C.'si silinmiş) sayfalar işlenir; dosya seçilince de, kayıttan yüklenince de aynı yol kullanılır.
+  const katipIsle = (dosyalar, sessiz) => {
+    const yaz = sessiz ? () => {} : durumYaz;
+    {
       const hizmetSayfalar = [], diger = [];
       for (const f of dosyalar) {
-        const sf = await excelOku(f);
+        const sf = f.sf;
         const hz = sf.filter(hizmetSayfasiMi);
         if (hz.length) hz.forEach(x => hizmetSayfalar.push(Object.assign({}, x, { ad: f.name.replace(/\.[^.]+$/, "") + (sf.length > 1 ? " / " + x.ad : "") })));
         else diger.push({ f, sayfalar: sf });
@@ -2531,8 +2599,8 @@
         if (!hz || !hz.satir) throw new Error("Seçilen dosyalarda sicil kolonu olan sözleşme bulunamadı");
         $("katipkolon").innerHTML = "";
         katip = { hizmetModu: true, hz, ad: dosyalar.map(f => f.name).join(", "), sayfalar: hizmetSayfalar };
-        durumYaz(hzMetin + "\nRapor canlı Katip verisiyle hazırlanır: çalışan sayısı, tehlike sınıfı, atalı uzman / hekim / DSP ve süreleri bu dosyalardan. Firma raporu için Katip Otomasyonu Excel'i gerekir.");
-        hazirMi(); return;
+        yaz(hzMetin + "\nRapor canlı Katip verisiyle hazırlanır: çalışan sayısı, tehlike sınıfı, atalı uzman / hekim / DSP ve süreleri bu dosyalardan. Firma raporu için Katip Otomasyonu Excel'i gerekir.");
+        return;
       }
       const { f, sayfalar } = diger[0];
       // Ana sayfa: "Atama Durumu" (ya da sicil kolonu olan ilk sayfa). Ek sayfalar (Tamamlanmayan Sözleşmeler, Çalışan Sayısı Sıfıra Düşenler) ayrıca okunur.
@@ -2545,8 +2613,21 @@
       const e0 = p.oku();
       // Çalışan sayısı kolonu yoksa tahmin yapılmaz; doğru dosyanın hangisi olduğu söylenir (İlker, 11 Aralık).
       const calisanYok = !(e0.calisan >= 0) ? `\n\nDİKKAT: Bu sayfada çalışan sayısı kolonu yok, çalışan sayısı karşılaştırması ve süre hesabı yapılamaz. Doğru dosya: Katip Otomasyonu › 4. Hizmet Alan İşyerleri İSG Sözleşme Durumu › Raporu Oluştur ve İndir. O dosyanın "Atama Durumu" sayfasında "Hizmet Alan İşyeri Çalışan Sayısı" kolonu vardır. Kolon dosyada başka adla varsa listeden elle seçin.` : "";
-      durumYaz(`Katip Excel'i: "${s.ad}" sayfası, ${s.aoa.length - p.bi - 1} satır.${ek.length ? " Ek sayfalar da okunacak: " + ek.join(", ") + "." : ""} Kolonları kontrol edin. T.C. kolonları okunmaz.` + calisanYok + (hz ? "\n" + hzMetin : "") + (diger.length > 1 ? `\nYalnız ilk Otomasyon Excel'i (${f.name}) okundu.` : ""));
-    } catch (err) { durumYaz("Hata: " + err.message); katip = null; }
+      yaz(`Katip Excel'i: "${s.ad}" sayfası, ${s.aoa.length - p.bi - 1} satır.${ek.length ? " Ek sayfalar da okunacak: " + ek.join(", ") + "." : ""} Kolonları kontrol edin. T.C. kolonları okunmaz.` + calisanYok + (hz ? "\n" + hzMetin : "") + (diger.length > 1 ? `\nYalnız ilk Otomasyon Excel'i (${f.name}) okundu.` : ""));
+    }
+  };
+  const A_KATIPD = "katip", A_PERSD = "personel";
+  const katipDurum = (t, kayit) => { $("katipdurum").textContent = katip ? `Yüklü: ${katip.ad} · ${saatYaz(t)}${eskiMi(t)}${kayit === false ? " · bu tarayıcıda saklanamadı" : ""}. Değiştirmek için yeni dosya seçin.` : ""; };
+  $("katipdosya").onchange = async e => {
+    const fs = [...(e.target.files || [])]; if (!fs.length) return;
+    try {
+      durumYaz("Katip Excel'i okunuyor…");
+      const dosyalar = [];
+      for (const f of fs) dosyalar.push({ name: f.name, sf: tcSil(await excelOku(f)) });
+      katipIsle(dosyalar);
+      const t = Date.now(); katip.t = t;
+      katipDurum(t, await dosyaYaz(A_KATIPD, { t, dosyalar }));
+    } catch (err) { durumYaz("Hata: " + err.message); katip = null; katipDurum(); }
     hazirMi();
   };
   // Rapor düğmeleri pasif kalıp sessiz durmaz: eksik adım söylenir (İlker, 11 Aralık canlı test).
@@ -2736,16 +2817,23 @@
     try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
     catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
   };
+  const persIsle = (sayfalar, ad) => {
+    // Birden çok sayfa varsa (uzman / hekim / DSP ayrı) hepsi birleştirilir; sayfa adı rol ipucu olur.
+    pers = { sayfalar, ad };
+    const ilk = sayfalar[0];
+    const p = kolonPaneli($("perskolon"), PERSONEL_ALANLAR, ilk.aoa, /(ad soyad|personel)/, A_KOLON + "personel");
+    pers.panel = p; $("persrapor").disabled = false; kartOk();
+  };
+  const persDurum = (t, kayit, tcVar) => { $("persdurum").textContent = pers ? `Yüklü: ${pers.ad} · ${saatYaz(t)}${eskiMi(t)}${kayit === false ? " · bu tarayıcıda saklanamadı" : ""}. Değiştirmek için yeni dosya seçin.${tcVar ? " T.C. kolonu saklanmaz: T.C.'li rapor için dosyayı yeniden seçin." : ""}` : ""; };
   $("persdosya").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
-      const sayfalar = await excelOku(f);
-      // Birden çok sayfa varsa (uzman / hekim / DSP ayrı) hepsi birleştirilir; sayfa adı rol ipucu olur.
-      pers = { sayfalar, ad: f.name };
-      const ilk = sayfalar[0];
-      const p = kolonPaneli($("perskolon"), PERSONEL_ALANLAR, ilk.aoa, /(ad soyad|personel)/, A_KOLON + "personel");
-      pers.panel = p; $("persrapor").disabled = false; kartOk();
-      durumYaz(`Personel Excel'i: ${sayfalar.length} sayfa okundu. Kolonları kontrol edin.`);
+      const ham = await excelOku(f);
+      persIsle(ham, f.name);
+      durumYaz(`Personel Excel'i: ${ham.length} sayfa okundu. Kolonları kontrol edin.`);
+      // Bu oturumda rapor T.C. ile alınabilir; tarayıcıda T.C.'siz kopya saklanır.
+      const t = Date.now(); pers.t = t;
+      persDurum(t, await dosyaYaz(A_PERSD, { t, ad: f.name, sayfalar: tcSil(ham) }));
     } catch (err) { durumYaz("Hata: " + err.message); }
   };
   $("persrapor").onclick = async () => {
@@ -2793,6 +2881,22 @@
   ["tarih1", "tarih2", "tarih3"].forEach(k => { $(k).textContent = bugun; });
   ["bolge", "birim", "tum"].forEach(k => $(k).addEventListener("change", crmOzet));
   git(null);
+  // Önceki okumalar geri yüklenir: CRM listesi (localStorage), Katip ve personel Excel'leri (IndexedDB). Yeniden okuma yalnız kullanıcı isteyince.
+  const geriYukle = async () => {
+    const parca = [];
+    try { if (crmGeriYukle()) parca.push(`CRM ${crm.length} proje (${saatYaz(crmT)})`); } catch (e) { crm = null; }
+    try {
+      const d = await dosyaOku(A_KATIPD);
+      if (!katip && d && d.dosyalar && d.dosyalar.length) { katipIsle(d.dosyalar, true); katip.t = d.t; katipDurum(d.t); parca.push(`Katip Excel'i (${saatYaz(d.t)})`); }
+    } catch (e) { katip = null; }
+    try {
+      const d = await dosyaOku(A_PERSD);
+      if (!pers && d && d.sayfalar && d.sayfalar.length) { persIsle(d.sayfalar, d.ad); pers.t = d.t; persDurum(d.t, true, true); parca.push(`personel Excel'i (${saatYaz(d.t)})`); }
+    } catch (e) { pers = null; }
+    hazirMi(); crmOzet(); if (!acikIs) menuOzet();
+    if (parca.length) durumYaz(`Hazır. Önceki okumalar yüklendi: ${parca.join(", ")}. Yenilemek isterseniz ilgili adımda yeniden okuyun ya da yeni dosya seçin.`);
+  };
+  window.__katipCrmYuklendi = geriYukle();
   window.__katipCrm = { surum: SURUM, goster: () => { kutu.style.display = "flex"; }, _cekirdek: CEKIRDEK };
   durumYaz("Hazır. Yapacağınız işi seçin.");
 })();
