@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.3";
+  const SURUM = "0.4";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -332,7 +332,7 @@
   function raporHazirla(crmList, katipSonuc, opts) {
     const o = opts || {};
     const K = o.kurallar || VARSAYILAN_KURALLAR, tarih = o.tarih || gun(new Date()), g = o.gecmis || null;
-    // CRM görev saatinin birimi İlker'den teyit edilene kadar "bilinmiyor": değer CRM'deki gibi yazılır, Katip ile fark işaretlenmez.
+    // CRM görev saati saat olarak yazılır (İlker, 11 Aralık); panel varsayılanı "saat". Birim verilmezse fark işaretlenmez.
     const birim = o.crmSureBirim === "dk" || o.crmSureBirim === "saat" ? o.crmSureBirim : "";
     const crmDk = v => v == null ? null : birim === "saat" ? Math.round(v * 60) : birim === "dk" ? v : null;
     const katipList = katipSonuc.kayitlar;
@@ -735,7 +735,7 @@
     <div style="margin-bottom:12px"><b>1. CRM projeleri</b><br>
       <label><input type="checkbox" data-k="tum" checked> Tüm aktif projeler (yalnız hekim ve yalnız DSP projeleri de gelir)</label>
       <label style="margin-left:10px"><input type="checkbox" data-k="yeniden"> Önbelleği yenile</label><br>
-      CRM görev saati birimi: <select data-k="birim"><option value="">Bilinmiyor (süre farkı işaretlenmez)</option><option value="dk">Dakika</option><option value="saat">Saat</option></select><br>
+      CRM görev saati birimi: <select data-k="birim"><option value="saat">Saat (İlker, 11 Aralık)</option><option value="dk">Dakika</option><option value="">Bilinmiyor (süre farkı işaretlenmez)</option></select><br>
       <button data-k="crm" style="margin-top:6px;background:#1f3a5f;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer">CRM projelerini oku</button>
       <button data-k="dur" disabled style="margin-top:6px;border:1px solid #9aa5b1;background:#fff;border-radius:6px;padding:6px 10px">Durdur</button>
       <span data-k="crmdurum" style="margin-left:6px;color:#52606d"></span></div>
@@ -754,7 +754,7 @@
   </div>`;
   document.body.appendChild(kutu);
   const $ = k => kutu.querySelector(`[data-k="${k}"]`);
-  try { $("birim").value = localStorage.getItem(A_BIRIM) || ""; } catch (e) { /* tarayıcı alanı kapalı */ }
+  try { $("birim").value = localStorage.getItem(A_BIRIM) || "saat"; } catch (e) { /* tarayıcı alanı kapalı */ }
   const durumYaz = t => { $("durum").textContent = t; };
   $("kapat").onclick = () => { kutu.style.display = "none"; };
 
