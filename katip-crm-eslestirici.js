@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.13";
+  const SURUM = "0.14";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -311,7 +311,7 @@
       calisan: sayi(d(/calisan sayisi/)), tehlike: tehlikeKodu(d(/tehlike sinifi/)), tehlikeHam: d(/tehlike sinifi/),
       atamaTuru: d(/osgb atama turu/), projeTuru: d(/^proje turu/), birlestirme: d(/hizmet birlestirme/),
       // CRM "Hizmet Kapsam Alanı": İlker yalnız NAZTEKNİK bölgesini izler, diğer bölgeler raporda ayrı sayfada (11 Aralık).
-      bolge: d(/hizmet kapsam/), bolgeEtiket: etiket(/hizmet kapsam/),
+      bolge: d(KAPSAM_RE), bolgeEtiket: etiket(KAPSAM_RE),
       kisi: { igu: temizIsim(uzmanHam), ih: temizIsim(doktorHam), dsp: temizIsim(dspHam) },
       ham: { igu: uzmanHam, ih: doktorHam, dsp: dspHam },
       sure: { igu: sureEt.igu ? sayi(A[sureEt.igu]) : null, ih: sureEt.ih ? sayi(A[sureEt.ih]) : null, dsp: sureEt.dsp ? sayi(A[sureEt.dsp]) : null },
@@ -326,6 +326,10 @@
   // Bölge ayrımı (İlker, 11 Aralık): Hizmet Kapsam Alanı'nda anahtar (varsayılan NAZTEKNİK) geçen proje "ic", başka değer "dis",
   // alan boş ya da yok "bos". Büyük/küçük harf, İ/I ve boşluk farkı yok sayılır. Boş olan elenmez, ana raporda işaretlenir.
   const BOLGE_VARSAYILAN = "NAZTEKNİK";
+  // CRM'de alan adı kısaltılmış olabilir: "Hiz Kapsama Alanı" (İlker'in yazdığı) ya da "Hizmet Kapsam Alanı".
+  const KAPSAM_RE = /\bhiz(met)? kapsam/;
+  // İlker'in yazdığı bölge değeri; bölgedeki bir proje bulunamazsa süzgeç bu değerle denenir.
+  const BOLGE_DEGER_ORNEK = "Naz Teknik Bölgesi";
   const bolgeAnahtarlari = a => String(a == null ? "" : a).split(",").map(x => norm(x).replace(/\s+/g, "")).filter(Boolean);
   function bolgeDurumu(c, anahtar) {
     const v = norm(c && c.bolge).replace(/\s+/g, "");
@@ -1098,9 +1102,19 @@
     }
     return [...liste.keys()];
   }
+  // Satırdaki id/name özniteliklerinden sayılar; k = özniteliğin kalıbı (ör. "Rowcust_#@0"), satırlar arasında karşılaştırmak için.
+  const numaralar = (r, b, v) => {
+    const out = [];
+    [r, b, v, ...r.querySelectorAll("[id],[name]")].forEach(x => [x.id, x.getAttribute && x.getAttribute("name")].forEach(t => {
+      const m = String(t || "").match(/\d+/g); if (!m) return;
+      const kal = String(t).replace(/\d+/g, "#");
+      m.forEach((n, i) => { const k = kal + "@" + i; if (!out.some(o => o.k === k && o.n === n)) out.push({ k, n }); });
+    }));
+    return out;
+  };
   async function projeOku(pid) {
     const d = html(await al("/selectjob.php?aid=" + pid));
-    const alanlar = {}; let bolgeAlan = null;
+    const alanlar = {}; let bolgeAlan = null; const kalib = [];
     d.querySelectorAll('[id^="Rowcust_"]').forEach(r => {
       const b = r.querySelector('[id^="custhead"]'), v = r.querySelector('[id^="custvalue"]');
       if (!b || !v) return;
@@ -1108,14 +1122,22 @@
       const etiket = b.textContent.replace(/\s+/g, " ").trim(), deger = c.textContent.replace(/\s+/g, " ").trim();
       if (etiket && !(etiket in alanlar)) alanlar[etiket] = deger;
       // Hizmet Kapsam Alanı satırının alan numarası adayları: CRM proje listesi süzgecinde bu numara kullanılır.
-      if (!bolgeAlan && /hizmet kapsam/.test(norm(etiket))) {
-        const ad = [];
-        [r, b, v, ...r.querySelectorAll("[id],[name]")].forEach(x => [x.id, x.getAttribute && x.getAttribute("name")].forEach(t => { const m = String(t || "").match(/(\d+)/g); if (m) m.forEach(n => { if (!ad.includes(n)) ad.push(n); }); }));
-        bolgeAlan = { adaylar: ad, deger };
+      if (!bolgeAlan && KAPSAM_RE.test(norm(etiket))) {
+        bolgeAlan = { etiket, deger, numaralar: numaralar(r, b, v) };
       }
+      // Sınama: liste sorgusunda Proje Aktivasyon Durumu 66, Proje Türü 9 numarasıyla geçer. Bu satırlarda
+      // o numaranın hangi öznitelikte durduğu, Hizmet Kapsam satırında doğru numarayı seçmeye yarar.
+      const ne = norm(etiket);
+      if (/^proje aktivasyon durumu/.test(ne)) kalib.push(...numaralar(r, b, v).filter(x => x.n === "66").map(x => x.k));
+      else if (/^proje turu/.test(ne)) kalib.push(...numaralar(r, b, v).filter(x => x.n === "9").map(x => x.k));
     });
+    if (bolgeAlan) {
+      // Sınamada tutan öznitelikteki numara öne alınır; tekrarlar atılır.
+      const sira = [...bolgeAlan.numaralar.filter(x => kalib.includes(x.k)), ...bolgeAlan.numaralar.filter(x => !kalib.includes(x.k))];
+      bolgeAlan = { etiket: bolgeAlan.etiket, deger: bolgeAlan.deger, adaylar: [...new Set(sira.map(x => x.n))], kalib: kalib.length ? [...new Set(kalib)] : null };
+    }
     // Yalnız gereken alanlar saklanır.
-    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme|hizmet kapsam)/.test(norm(e)) && !TC.test(norm(e))));
+    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme|hiz(met)? kapsam)/.test(norm(e)) && !TC.test(norm(e))));
     const metin = (d.body ? d.body.textContent : "").replace(/\s+/g, " ");
     const m = metin.match(/gönder\s+(.*?)\s+(S\d+)\s+Müşteri\s+(.*?)\s+İlgili/);
     return { pid, proje: m ? m[1] : "", projeNo: m ? m[2] : "S" + pid, musteri: m ? m[3] : "", alanlar: gerekli, bolgeAlan };
@@ -1124,7 +1146,7 @@
   // Bölge süzgeci (İlker, 11 Aralık): CRM proje listesi yalnız Hizmet Kapsam Alanı bu bölge olan projelerle alınır,
   // diğer projelerin sayfası hiç açılmaz. Alan numarası bölgedeki bir projenin sayfasından bulunur, süzgeç sınanır
   // (sonuç boş değil, tüm listeden küçük ve o projeyi içeriyor) ve hatırlanır. Kurulamazsa tüm projeler okunur, bölgeye göre ayıklanır.
-  const suzgecSorgu = (sorgu, s) => Object.assign({}, sorgu, { ["Hizmet Kapsam Alanı | " + s.val]: { val: s.val, ftype: "0", id: String(s.id), unit: "list", endval: null, option: null, mx: 0 } });
+  const suzgecSorgu = (sorgu, s) => Object.assign({}, sorgu, { [(s.etiket || "Hizmet Kapsam Alanı") + " | " + s.val]: { val: s.val, ftype: "0", id: String(s.id), unit: "list", endval: null, option: null, mx: 0 } });
   async function bolgeListesi(sorgu, anahtar, durdu, ob) {
     const okunan = new Map();
     const kayitli = jsonOku(A_SUZGEC);
@@ -1134,27 +1156,57 @@
       if (ids.length) return { ids, suzgec: kayitli, okunan };
     }
     const tum = await projeListesi(sorgu, durdu);
+    const tani = { acilan: 0, alanli: 0, degerler: {}, denenen: [], kalib: null, sebep: "" };
+    const bitti = sebep => (tani.sebep = sebep, { ids: tum, suzgec: null, okunan, tumSay: tum.length, tani });
     // Önce önbellekte bölgesi tutan projeler denenir; yoksa listeden sırayla birkaç proje açılır.
     const onbellekte = tum.filter(id => ob[id] && ob[id].p && bolgeDurumu(crmKaydi(ob[id].p), anahtar) === "ic");
     const adaylar = [...onbellekte.slice(0, 3), ...tum.filter(id => !onbellekte.includes(id)).slice(0, 40)];
+    let alan = null, icPid = null;
     for (let j = 0; j < adaylar.length && !durdu(); j++) {
       const pid = adaylar[j];
       durumYaz(`Bölge süzgeci kuruluyor: "${anahtar}" bölgesinden bir proje aranıyor (${j + 1})…`);
       let p; try { p = await projeOku(pid); } catch (e) { continue; }
-      okunan.set(pid, p);
-      const ba = p.bolgeAlan;
-      if (!ba || !ba.deger || bolgeDurumu({ bolge: ba.deger }, anahtar) !== "ic") continue;
-      for (const id of ba.adaylar.slice(0, 6)) {
-        const s = { anahtar, id, val: ba.deger };
-        // İlk sayfa süzgeçsiz listeyle aynıysa CRM bu numarayı tanımadı demektir; tüm liste boşuna alınmaz.
-        const ilk = await projeListesi(suzgecSorgu(sorgu, s), durdu, true);
-        if (!ilk.length || ilk.join() === tum.slice(0, ilk.length).join()) continue;
-        const ids = await projeListesi(suzgecSorgu(sorgu, s), durdu);
-        if (ids.length && ids.length < tum.length && ids.includes(pid)) { jsonYaz(A_SUZGEC, s); return { ids, suzgec: s, okunan, tumSay: tum.length }; }
-      }
-      break; // alan numarası süzgeçte çalışmadı; başka proje açmak sonucu değiştirmez
+      okunan.set(pid, p); tani.acilan++;
+      const ba = p.bolgeAlan; if (!ba) continue;
+      tani.alanli++; if (ba.kalib) tani.kalib = ba.kalib;
+      if (ba.deger) tani.degerler[ba.deger] = (tani.degerler[ba.deger] || 0) + 1;
+      if (!alan) alan = ba;
+      if (ba.deger && bolgeDurumu({ bolge: ba.deger }, anahtar) === "ic") { alan = ba; icPid = pid; break; }
     }
-    return { ids: tum, suzgec: null, okunan };
+    if (durdu()) return bitti("durduruldu");
+    if (!alan) return bitti("alan");
+    // Bölgedeki bir projenin değeri yoksa İlker'in yazdığı değer denenir (anahtarla uyuşuyorsa).
+    const deger = icPid ? alan.deger : bolgeDurumu({ bolge: BOLGE_DEGER_ORNEK }, anahtar) === "ic" ? BOLGE_DEGER_ORNEK : "";
+    if (!deger) return bitti("deger");
+    for (const id of alan.adaylar.slice(0, 8)) {
+      if (durdu()) return bitti("durduruldu");
+      const s = { anahtar, id, val: deger, etiket: alan.etiket };
+      tani.denenen.push(id);
+      durumYaz(`Bölge süzgeci sınanıyor: "${deger}" (alan no ${id})…`);
+      // İlk sayfa süzgeçsiz listeyle aynıysa CRM bu numarayı tanımadı demektir; tüm liste boşuna alınmaz.
+      const ilk = await projeListesi(suzgecSorgu(sorgu, s), durdu, true);
+      if (!ilk.length || ilk.join() === tum.slice(0, ilk.length).join()) continue;
+      const ids = await projeListesi(suzgecSorgu(sorgu, s), durdu);
+      if (!ids.length || ids.length >= tum.length || (icPid && !ids.includes(icPid))) continue;
+      // Doğrulama: süzülen listenin ilk iki projesi gerçekten bu bölgede mi?
+      let dogru = true;
+      for (const pid of ids.slice(0, 2)) {
+        let p = okunan.get(pid); if (!p) { try { p = await projeOku(pid); okunan.set(pid, p); } catch (e) { continue; } }
+        if (bolgeDurumu({ bolge: p.bolgeAlan && p.bolgeAlan.deger }, anahtar) !== "ic") { dogru = false; break; }
+      }
+      if (dogru) { jsonYaz(A_SUZGEC, s); return { ids, suzgec: s, okunan, tumSay: tum.length }; }
+    }
+    return bitti("numara");
+  }
+  // Süzgeç kurulamadığında İlker'e ne olduğunu açıkça söyleyen metin (kişisel veri içermez).
+  function suzgecSebebi(t, anahtar) {
+    if (!t) return "";
+    const deg = Object.entries(t.degerler).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([v, n]) => `${v} (${n})`).join(", ");
+    if (t.sebep === "alan") return `${t.acilan} proje sayfası açıldı, hiçbirinde "Hizmet Kapsam Alanı" / "Hiz Kapsama Alanı" satırı bulunamadı.`;
+    if (t.sebep === "deger") return `Alan bulundu ama açılan ${t.acilan} projede "${anahtar}" değeri yok. Görülen değerler: ${deg || "hep boş"}.`;
+    if (t.sebep === "numara") return `Alan ve değer bulundu ama CRM listesi bu alanla süzülmedi (denenen alan no: ${t.denenen.join(", ") || "yok"}; numara sınaması ${t.kalib ? "tuttu" : "tutmadı"}).`;
+    if (t.sebep === "durduruldu") return "Durduruldu.";
+    return "";
   }
 
   // ---------- Excel ----------
@@ -1367,7 +1419,17 @@
       const simdi = Date.now();
       const sorgu = $("tum").checked ? SORGU_TUM : SORGU_TUR, bolgeAn = $("bolge").value.trim();
       let ids, okunan = new Map(), suz = null, tumSay = 0;
-      if (bolgeAn) ({ ids, okunan, suzgec: suz, tumSay = 0 } = await bolgeListesi(sorgu, bolgeAn, () => durdur, ob));
+      if (bolgeAn) {
+        let tani;
+        ({ ids, okunan, suzgec: suz, tumSay = 0, tani } = await bolgeListesi(sorgu, bolgeAn, () => durdur, ob));
+        // Süzgeç tutmazsa sessizce tüm listeyi okumaya geçilmez: İlker'e sorulur (İlker, 11 Aralık: 1673 projeyi okumak gereksiz).
+        if (!suz) {
+          if (durdur) throw new Error("Okuma durduruldu.");
+          const neden = `Süzgeç tutmadı: CRM listesi "${bolgeAn}" bölgesine göre süzülemedi. ${suzgecSebebi(tani, bolgeAn)}`;
+          const evet = typeof window.confirm === "function" && window.confirm(`${neden}\n\nTüm ${ids.length} projeyi tek tek okuyup bölgeyi sonra ayıklayayım mı? Bu uzun sürer.\n(Vazgeç: okuma durur.)`);
+          if (!evet) throw new Error(`${neden}\nOkuma durduruldu, ${ids.length} projenin tümü okunmadı. Bu mesajı Claude'a iletin.`);
+        }
+      }
       else ids = await projeListesi(sorgu, () => durdur);
       if (!ids.length) throw new Error("Proje listesi boş geldi. Sipariş / Proje sayfasını bir kez açıp tekrar deneyin.");
       const sonuc = []; let i = 0, hata = 0;
@@ -1378,6 +1440,8 @@
           let p = ob[pid] && ob[pid].v >= 2 && simdi - ob[pid].t < ONBELLEK_SAAT * 3600e3 ? ob[pid].p : null;
           if (!p && okunan.has(pid)) { p = okunan.get(pid); ob[pid] = { t: Date.now(), p, v: 2 }; }
           if (!p) { try { p = await projeOku(pid); ob[pid] = { t: Date.now(), p, v: 2 }; } catch (e) { hata++; } }
+          // Süzgeçle gelen projede eski önbellek kaydında alan yoksa bölge değeri süzgeçten yazılır.
+          if (p && suz && !crmKaydi(p).bolge) p = Object.assign({}, p, { alanlar: Object.assign({}, p.alanlar, { [suz.etiket || "Hizmet Kapsam Alanı"]: suz.val }) });
           if (p) sonuc.push(p);
           if (sonuc.length % 10 === 0) { $("crmdurum").textContent = `${sonuc.length}/${ids.length} proje`; $("crm").textContent = `Okunuyor… ${sonuc.length}/${ids.length}`; durumYaz(`CRM projeleri okunuyor: ${sonuc.length} / ${ids.length}. Bitince "… proje okundu" yazar; sonra 2. adımda Katip Excel'ini seçin.`); }
         }

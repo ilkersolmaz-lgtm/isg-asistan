@@ -434,4 +434,13 @@ t("sayfaAdlariOku: önceki Fuzul Excel'inden şantiye (sicil kökü) sayfa adlar
   assert.deepStrictEqual(m, { [kok(70)]: "AVRASYA UYDURMA" });
 });
 
+t("Bölge: CRM'de kısaltılmış alan adı \"Hiz Kapsama Alanı\" da okunur", () => {
+  for (const et of ["Hiz Kapsama Alanı", "Hiz. Kapsama Alanı", "Hizmet Kapsam Alanı"]) {
+    const c = C.crmKaydi({ pid: "1", alanlar: { [et]: "Naz Teknik Bölgesi" } });
+    assert.strictEqual(c.bolge, "Naz Teknik Bölgesi", et);
+    assert.strictEqual(C.bolgeDurumu(c, "NAZTEKNİK"), "ic", et);
+  }
+  assert.strictEqual(C.crmKaydi({ pid: "2", alanlar: { "Hizmet Birleştirme": "X" } }).bolge, "");
+});
+
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
