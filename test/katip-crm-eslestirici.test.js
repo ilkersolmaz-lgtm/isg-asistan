@@ -2,7 +2,10 @@
 // Çalıştırma: node test/katip-crm-eslestirici.test.js
 "use strict";
 const assert = require("assert");
-const C = require("../katip-crm-eslestirici.js");
+// Deneme sürümü varsa testler onu sınar (canlıya alınınca deneme dosyası ana dosyanın yerine geçer).
+const fs = require("fs"), path = require("path");
+const DENEME = path.join(__dirname, "../katip-crm-eslestirici-deneme.js");
+const C = require(process.env.KATIP_ANA ? "../katip-crm-eslestirici.js" : fs.existsSync(DENEME) ? DENEME : "../katip-crm-eslestirici.js");
 
 let gecen = 0;
 const t = (ad, f) => { try { f(); gecen++; console.log("✓ " + ad); } catch (e) { console.error("✗ " + ad + "\n  " + e.message); process.exitCode = 1; } };
@@ -112,6 +115,8 @@ t("crmKaydi: Uzman / Doktor Görev Saati süre alanı olarak okunur; fark yalnı
   assert.match(yok.sayfalar.find(x => x.ad === "Uzman").satirlar[0][10], /birimi seçilmedi/);
   const saat = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "saat" });
   assert.ok(!(saat.vurgu.Uzman || []).some(([, k]) => k === 9), "5 saat = 300 dk, fark yok");
+  const uz = saat.sayfalar.find(x => x.ad === "Uzman").satirlar;
+  assert.match(uz[0][10], /\(dk; CRM'de saat/); assert.strictEqual(uz[1][10], 300, "CRM'deki 5 saat raporda 300 dk yazılır");
   const dk = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "dk" });
   assert.ok(dk.vurgu.Uzman.some(([, k]) => k === 9), "5 dk ≠ 300 dk, fark işaretlenir");
 });
@@ -244,6 +249,7 @@ t("Personel raporu: sınıf grupları, hekim tam zamanlı ayrımı, formül kont
     ["Hekim İki", "55555555555", "İşyeri Hekimi", "", 4000, 1000, 0, 0, 0, 3000, 2900, "", 0, 0, 0]
   ];
   const r = C.personelRaporu(veri, e, { bugun: "2026-12-11" });
+  assert.ok(r.sayfalar[0].satirlar.find(x => x[0] === "Ad soyad").slice(2, 10).every(h => /\bdk\b/.test(h)), "personel raporunda süre başlıkları dakika");
   const uz = r.sayfalar.find(s => s.ad === "İş Güvenliği Uzmanları").satirlar;
   assert.strictEqual(uz[1][0], "A sınıfı");
   const ub = uz.find(x => x[0] === "Uzman Bir");

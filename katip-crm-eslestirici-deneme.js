@@ -1,0 +1,1714 @@
+/* Katip–CRM Eşleştirici — İSG ajan ekibi, 4. ajan (1. ve 2. aşama)
+ * MyBasicCRM (tr3.mybasiccrm.com) içinde yer işaretinden çalışır. API anahtarı ve token kullanmaz.
+ * CRM'deki aktif projeleri okur, İSG Katip Otomasyonu eklentisinin indirdiği Excel'lerle tam SGK sicil
+ * numarasıyla eşleştirir ve Excel raporu verir.
+ * Hiçbir yere YAZMAZ: CRM'de, Katip'te, e-postada hiçbir şeyi değiştirmez. Excel'ler bilgisayardan çıkmaz.
+ * T.C. kimlik numarası okunmaz, saklanmaz; yalnız personel raporunda dosyadaki kolon olduğu gibi
+ * İlker'in indirdiği Excel'e geçer.
+ * Bu dosyada müşteri, sicil ya da kişi verisi yoktur (depo herkese açık).
+ */
+(() => {
+  "use strict";
+
+  // =====================================================================
+  // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
+  // =====================================================================
+  const SURUM = "0.15-deneme";
+  const SICIL_UZUNLUK = 26;
+
+  const VARSAYILAN_KURALLAR = {
+    surum: "yerleşik",
+    kaynak: "İSG Hizmetleri Yönetmeliği çalışma süreleri (yerleşik kopya)",
+    dakika_calisan_basina_ay: { igu: { az: 10, tehlikeli: 20, cok: 40 }, ih: { az: 5, tehlikeli: 10, cok: 15 }, dsp: { cok: 10 } },
+    dsp_calisan_esigi: 10,
+    hekim_tam_zamanli_dk: 11700,
+    notlar: []
+  };
+
+  const normHam = s => String(s == null ? "" : s).toLocaleLowerCase("tr").replace(/ı/g, "i").replace(/ğ/g, "g").replace(/ü/g, "u")
+    .replace(/ş/g, "s").replace(/ö/g, "o").replace(/ç/g, "c").replace(/i̇/g, "i").normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  // Büyük listelerde (1600+ proje) aynı metin defalarca normalleşir; sonuç saklanır (rapor süresi ~10 kat kısalır).
+  const NORM_ON = new Map();
+  const norm = s => { const k = s == null ? "" : String(s); let v = NORM_ON.get(k); if (v === undefined) { v = normHam(k); if (NORM_ON.size > 200000) NORM_ON.clear(); NORM_ON.set(k, v); } return v; };
+  const ROLLER = ["igu", "ih", "dsp"];
+  const ROL_AD = { igu: "Uzman", ih: "Hekim", dsp: "DSP" };
+
+  // Tam sicil: yalnız boşluk, nokta, tire gibi ayraçlar atılır. Hane bölünmez, hane eklenmez.
+  function sicilOku(v) {
+    const ham = v == null ? "" : String(v).trim();
+    const out = { ham, sicil: ham.replace(/[\s.\-\/_]/g, ""), sorun: "" };
+    if (!ham) { out.sorun = "sicil boş"; out.sicil = ""; return out; }
+    if (typeof v === "number" || /e\+?\d/i.test(ham)) { out.sorun = "Excel sicili sayı olarak saklamış, haneler kaybolmuş olabilir"; return out; }
+    if (/\D/.test(out.sicil)) { out.sorun = "sicilde rakam dışı karakter var"; return out; }
+    // Kamu kurumları Katip'te SGK sicili yerine 8 haneli DETSİS numarasıyla geçer; aynı numara CRM'de de yazılıysa eşleşir.
+    if (out.sicil.length === 8) { out.detsis = true; return out; }
+    if (out.sicil.length !== SICIL_UZUNLUK) out.sorun = `sicil ${out.sicil.length} haneli (beklenen ${SICIL_UZUNLUK})`;
+    return out;
+  }
+
+  const sayi = v => {
+    if (v == null || v === "") return null;
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    const t = String(v).replace(/\s/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", ".").match(/-?\d+(\.\d+)?/);
+    return t ? +t[0] : null;
+  };
+
+  function tehlikeKodu(v) {
+    const t = norm(v);
+    if (/cok tehlikeli/.test(t)) return "cok";
+    if (/az tehlikeli/.test(t)) return "az";
+    if (/tehlikeli/.test(t)) return "tehlikeli";
+    return "";
+  }
+  const TEHLIKE_AD = { cok: "Çok Tehlikeli", tehlikeli: "Tehlikeli", az: "Az Tehlikeli", "": "" };
+
+  function rolKodu(v) {
+    const t = norm(v);
+    if (/(\bdsp\b|diger sag)/.test(t)) return "dsp";
+    if (/(hekim|doktor|\bih\b|\b140\b)/.test(t)) return "ih";
+    if (/(\bigu\b|guvenligi|uzman|\b103\b)/.test(t)) return "igu";
+    return "";
+  }
+
+  // İsim karşılaştırma: kısa olanın bütün kelimeleri diğerinde geçiyorsa aynı kişi sayılır.
+  function ayniKisi(a, b) {
+    const A = norm(a).split(" ").filter(x => x.length > 1), B = norm(b).split(" ").filter(x => x.length > 1);
+    if (!A.length || !B.length) return false;
+    return A.every(t => B.includes(t)) || B.every(t => A.includes(t));
+  }
+  const temizIsim = v => {
+    const s = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+    return /^(kapsam disi|gerekli degil|yok|-|atanmadi|secilmedi)$/.test(norm(s)) ? "" : s;
+  };
+
+  // ---------- Excel başlık satırı ve kolon eşleştirme ----------
+  function baslikSatiri(aoa, anahtar) {
+    let en = -1, puan = -1;
+    for (let r = 0; r < Math.min(aoa.length, 15); r++) {
+      const satir = aoa[r] || [];
+      const dolu = satir.filter(c => c != null && String(c).trim() && isNaN(+c)).length;
+      const p = dolu + (satir.some(c => anahtar.test(norm(c))) ? 100 : 0);
+      if (p > puan) { puan = p; en = r; }
+    }
+    return en;
+  }
+
+  const TC = /(\btc\b|\bt c\b|kimlik|tckn|\btcno\b)/;
+  // Katip "Hizmet Alan İşyerleri İSG Sözleşme Durumu" Excel'i için alanlar.
+  const KATIP_ALANLAR = [
+    { k: "sicil", ad: "SGK sicil no", zorunlu: true, re: /(sicil|sgk.*\bno\b|detsis)/ },
+    { k: "firma", ad: "İşyeri / firma adı", re: /^(isyeri|firma|sirket|isveren|unvan|isyeri unvani|isyeri adi|firma adi|firma unvani|sirket adi|isveren adi|isveren unvani)$|(isyeri|firma|sirket|isveren) (adi|unvani)/ },
+    { k: "calisan", ad: "Çalışan sayısı", re: /calisan/, haric: TC },
+    { k: "tehlike", ad: "Tehlike sınıfı", re: /tehlike/ },
+    { k: "rol", ad: "Sözleşme tipi / rol (satır başına bir sözleşme ise)", re: /(sozlesme (tip|tur|surec|sureci)|surec id|gorev (tip|tur)|meslek|profesyonel (tip|tur)|personel (tip|tur|unvan))/ },
+    { k: "kisi", ad: "Personel adı (satır başına bir sözleşme ise)", re: /(ad soyad|adi soyadi|personel|profesyonel)/, haric: /(sure|dakika|\bdk\b|durum|tip|tur|tc|kimlik|tarih)/ },
+    { k: "sure", ad: "Süre dk (satır başına bir sözleşme ise)", re: /(sure|dakika|\bdk\b)/, haric: /(tarih|bitis|baslangic|uzman|hekim|doktor|dsp|igu)/ },
+    { k: "durum", ad: "Sözleşme durumu (satır başına bir sözleşme ise)", re: /durum/, haric: /(uzman|hekim|doktor|dsp|igu)/ },
+    { k: "igu_kisi", ad: "Uzman adı", re: /(\bigu\b|is guvenligi|uzman)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik|sinif)/ },
+    { k: "igu_sure", ad: "Uzman süresi (dk)", re: /(\bigu\b|is guvenligi|uzman).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bigu\b|uzman)/ },
+    { k: "igu_durum", ad: "Uzman sözleşme durumu", re: /(\bigu\b|is guvenligi|uzman).*durum|durum.*(\bigu\b|uzman)/ },
+    { k: "ih_kisi", ad: "Hekim adı", re: /(\bih\b|hekim|doktor)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
+    { k: "ih_sure", ad: "Hekim süresi (dk)", re: /(\bih\b|hekim|doktor).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bih\b|hekim|doktor)/ },
+    { k: "ih_durum", ad: "Hekim sözleşme durumu", re: /(\bih\b|hekim|doktor).*durum|durum.*(\bih\b|hekim|doktor)/ },
+    { k: "dsp_kisi", ad: "DSP adı", re: /(\bdsp\b|diger sag)/, haric: /(sure|dakika|\bdk\b|durum|tarih|tc|kimlik)/ },
+    { k: "dsp_sure", ad: "DSP süresi (dk)", re: /(\bdsp\b|diger sag).*(sure|dakika|\bdk\b)|(sure|dakika|\bdk\b).*(\bdsp\b|diger sag)/ },
+    { k: "dsp_durum", ad: "DSP sözleşme durumu", re: /(\bdsp\b|diger sag).*durum|durum.*(\bdsp\b|diger sag)/ },
+    { k: "bitis", ad: "Sözleşme bitiş / sonlanma tarihi", re: /(bitis|sonlanma|sona erme|fesih)/, haric: /(\bigu\b|\bih\b|\bdsp\b|uzman|hekim)/ },
+    { k: "neden", ad: "Sonlanma nedeni / açıklama", re: /(neden|sebep|aciklama)/ }
+  ];
+
+  // Katip "Personel Kalan Dakikalar" Excel'i için alanlar.
+  const PERSONEL_ALANLAR = [
+    { k: "ad", ad: "Ad soyad", zorunlu: true, re: /(ad soyad|adi soyadi|personel adi|^personel$|^ad$|isim)/ },
+    { k: "rol", ad: "Görev / unvan (uzman, hekim, DSP)", re: /(gorev|unvan|meslek|personel (tip|tur)|^tip$|^tur$|rol)/ },
+    { k: "sinif", ad: "Uzman sınıfı (A/B/C)", re: /(sinif|belge)/, haric: /tehlike/ },
+    { k: "toplam", ad: "Toplam dk", re: /toplam/, haric: /(tehlike|kalan)/ },
+    { k: "devam", ad: "Devam eden dk", re: /devam/ },
+    { k: "isgBek", ad: "İSG profesyoneli onayında bekleyen dk", re: /(profesyonel|isg).*(onay|bekle)/, haric: /isveren|isyeri/ },
+    { k: "isvBek", ad: "İşveren onayında bekleyen dk", re: /(isveren|isyeri).*(onay|bekle)/ },
+    { k: "bloke", ad: "Bloke dk", re: /bloke/ },
+    { k: "kalan", ad: "Kalan dk", re: /kalan/ },
+    { k: "onerilen", ad: "Önerilen atanabilir dk", re: /(onerilen|atanabilir)/ },
+    { k: "vize", ad: "Vize geçerlilik tarihi", re: /(vize|gecerlilik)/ },
+    { k: "cokT", ad: "Çok tehlikeli dk", re: /cok tehlikeli/ },
+    { k: "tehT", ad: "Tehlikeli dk", re: /^tehlikeli|tehlikeli (dk|dakika|sure)$/, haric: /(cok|az)/ },
+    { k: "azT", ad: "Az tehlikeli dk", re: /az tehlikeli/ },
+    { k: "tc", ad: "T.C. kimlik no (yalnız indirilen Excel'e geçer)", re: TC }
+  ];
+
+  // Başlıkları alanlara eşler. Bir kolon yalnız bir alana gider; daha özel alanlar önce seçilir.
+  function kolonEsle(basliklar, alanlar, kayitli) {
+    const N = basliklar.map(norm), esl = {}, kullanildi = new Set();
+    if (kayitli) for (const a of alanlar) {
+      // Kayıtlı eşleştirme yalnız o başlık bu dosyada varsa kullanılır.
+      const i = !kayitli[a.k] ? -1 : N.indexOf(norm(kayitli[a.k]));
+      if (i >= 0 && !kullanildi.has(i)) { esl[a.k] = i; kullanildi.add(i); }
+    }
+    const sira = alanlar.slice().sort((x, y) => (/_/.test(y.k) ? 1 : 0) - (/_/.test(x.k) ? 1 : 0));
+    // Önce kurallı alanlar (rol etiketli kolonlar), sonra genel alanlar.
+    for (const a of sira) {
+      if (esl[a.k] != null) continue;
+      const i = N.findIndex((h, j) => h && !kullanildi.has(j) && !(TC.test(h) && a.k !== "tc") && a.re.test(h) && !(a.haric && a.haric.test(h)));
+      esl[a.k] = i; if (i >= 0) kullanildi.add(i);
+    }
+    return esl;
+  }
+
+  function durumSinifi(v) {
+    const t = norm(v);
+    if (!t) return "";
+    if (/(gerekli degil|kapsam disi)/.test(t)) return "gereksiz";
+    if (/(sonlan|iptal|fesih|feshed|bitti|sona er|reddedil|red edil|gecersiz)/.test(t)) return "sonlanmis";
+    if (/(bekle|onay bek|onayinda|onaya gonder)/.test(t)) return "bekliyor";
+    return "aktif";
+  }
+
+  // Katip "Atama Durumu" Excel'inde sözleşme durumu yazı olarak yok; İGU / İH / DSP isim hücresinin rengiyle verilir
+  // (sayfadaki "Renk Göstergeleri"). Gösterge okunamazsa Katip'in bugünkü renkleri kullanılır.
+  const RENK_DURUM_VARSAYILAN = {
+    FF0000: { tip: "yok", metin: "Sözleşmesi yok (Katip: kırmızı)" },
+    FFFFFF: { tip: "bekliyor", metin: "İSG profesyoneli onayı bekleniyor (Katip: beyaz)" },
+    FFFF00: { tip: "bekliyor", metin: "İşyeri onayı bekleniyor (Katip: sarı)" },
+    "00FF00": { tip: "aktif", metin: "Onaylı (Katip: yeşil)" }
+  };
+  function renkGostergesi(aoa, renk) {
+    const sozluk = {};
+    (aoa || []).forEach((row, r) => (row || []).forEach((v, c) => {
+      const t = norm(v);
+      const m = t.match(/^(kirmizi|beyaz|sari|yesil)\b/); if (!m) return;
+      // Gösterge karesi metnin solundaki hücrededir.
+      const rgb = renk && renk[r] ? (renk[r][c - 1] || renk[r][c]) : "";
+      if (!rgb) return;
+      const tip = /sozlesmesi yok/.test(t) ? "yok" : /(bekleniyor)/.test(t) ? "bekliyor" : /onaylandi/.test(t) ? "aktif" : "";
+      if (!tip) return;
+      const ad = { kirmizi: "kırmızı", beyaz: "beyaz", sari: "sarı", yesil: "yeşil" }[m[1]];
+      const metin = tip === "yok" ? "Sözleşmesi yok" : tip === "aktif" ? "Onaylı" : /isyeri(nin)? sozlesme onayi bekleniyor/.test(t) ? "İşyeri onayı bekleniyor" : "İSG profesyoneli onayı bekleniyor";
+      sozluk[rgb] = { tip, metin: `${metin} (Katip: ${ad})` };
+    }));
+    return Object.keys(sozluk).length >= 2 ? sozluk : RENK_DURUM_VARSAYILAN;
+  }
+
+  // Katip Excel satırlarını sicil bazında birleştirir. TC kolonu hiç okunmaz, rapora da geçmez.
+  // o.renk: hücre dolgu renkleri (aoa ile aynı satırlar); o.basliklar: başlık satırı (Katip düzeninde Atanacaklar sayfası için).
+  function katipKayitlari(aoa, esl, o) {
+    o = o || {};
+    const kayit = new Map(), sorunlu = [];
+    const sozluk = o.sozluk || RENK_DURUM_VARSAYILAN;
+    const B = (o.basliklar || []).map(x => x == null ? "" : String(x).trim());
+    // Katip düzeninde kopyalanacak kolonlar: adı olan, T.C. olmayan, renk göstergesi olmayan kolonlar.
+    const hamKolon = B.map((b, i) => i).filter(i => B[i] && !TC.test(norm(B[i])) && !/renk gosterge/.test(norm(B[i])));
+    const hamIdx = {}; for (const r of ROLLER) { const i = esl[r + "_kisi"]; hamIdx[r] = i != null && i >= 0 ? hamKolon.indexOf(i) : -1; }
+    const sicilHam = hamKolon.indexOf(esl.sicil);
+    const al = (row, k) => (esl[k] != null && esl[k] >= 0 ? row[esl[k]] : undefined);
+    const satirlarModu = esl.rol >= 0 && (esl.kisi >= 0 || esl.sure >= 0);
+    aoa.forEach((row, idx) => {
+      if (!row || !row.some(c => c != null && String(c).trim())) return;
+      const s = sicilOku(al(row, "sicil"));
+      if (!s.sicil) return;
+      let k = kayit.get(s.sicil);
+      if (!k) {
+        k = { sicil: s.sicil, sicilHam: s.ham, sicilSorun: s.sorun, firma: "", calisan: null, tehlike: "", satirlar: [],
+          roller: { igu: [], ih: [], dsp: [] }, sonlanan: [], kirmizi: {}, ham: hamKolon.length ? hamKolon.map(i => row[i] == null ? "" : row[i]) : null };
+        kayit.set(s.sicil, k);
+      }
+      k.satirlar.push(idx + 1);
+      const f = al(row, "firma"); if (f && !k.firma) k.firma = String(f).trim();
+      const c = sayi(al(row, "calisan")); if (c != null) k.calisan = c;
+      const t = al(row, "tehlike"); if (t && !k.tehlike) k.tehlike = tehlikeKodu(t);
+      const ekle = (rol, kisi, sure, durum) => {
+        kisi = temizIsim(kisi); sure = sayi(sure); durum = durum == null ? "" : String(durum).trim();
+        // Durum kolonu yoksa isim hücresinin rengi okunur. Kırmızı = sözleşme yok; boş hücrenin diğer renkleri (satır zemini) durum değildir.
+        const ki = esl[rol + "_kisi"];
+        const rgb = !durum && o.renk && ki != null && ki >= 0 && o.renk[idx] ? o.renk[idx][ki] : "";
+        const rd = rgb ? sozluk[rgb] : null;
+        if (rd && rd.tip === "yok") { k.kirmizi[rol] = true; if (!kisi) return; }
+        if (rd && kisi && rd.tip !== "yok") durum = rd.metin;
+        if (!kisi && sure == null && !durum) return;
+        const ds = durumSinifi(durum);
+        const g = { kisi, sure, durum, ds };
+        if (ds === "sonlanmis") k.sonlanan.push(Object.assign({ rol, bitis: al(row, "bitis") || "", neden: al(row, "neden") || "" }, g));
+        else k.roller[rol].push(g);
+      };
+      if (satirlarModu) {
+        const rol = rolKodu(al(row, "rol"));
+        if (rol) ekle(rol, al(row, "kisi"), al(row, "sure"), al(row, "durum"));
+      } else {
+        for (const r of ROLLER) ekle(r, al(row, r + "_kisi"), al(row, r + "_sure"), al(row, r + "_durum"));
+        const genelDurum = al(row, "durum");
+        if (durumSinifi(genelDurum) === "sonlanmis" && !k.sonlanan.length)
+          k.sonlanan.push({ rol: "", kisi: "", sure: null, durum: String(genelDurum), ds: "sonlanmis", bitis: al(row, "bitis") || "", neden: al(row, "neden") || "" });
+      }
+      if (s.sorun) sorunlu.push({ satir: idx + 1, ham: s.ham, sorun: s.sorun });
+    });
+    return { kayitlar: [...kayit.values()], sorunlu, satirlarModu, hamBaslik: hamKolon.map(i => B[i]), hamIdx, sicilHam,
+      durumKolonuVar: ["durum", "igu_durum", "ih_durum", "dsp_durum"].some(x => esl[x] >= 0) || !!(o.renk && o.renk.length) };
+  }
+
+  // Katip Excel'inin ek sayfaları: "Tamamlanmayan Sözleşmeler" (süresi içinde onaylanmadığı için düşenler) ve
+  // "Çalışan Sayısı Sıfıra Düşenler". Kayıtlar ks.kayitlar'a eklenir; sicil Atama Durumu'nda yoksa yeni kayıt açılır.
+  function katipEkSayfalar(sayfalar, ks) {
+    const map = new Map(ks.kayitlar.map(k => [k.sicil, k]));
+    const ozet = { tamamlanmayan: 0, sifir: 0 };
+    const yeni = (s, firma) => { const k = { sicil: s.sicil, sicilHam: s.ham, sicilSorun: s.sorun, firma: firma || "", calisan: null, tehlike: "", satirlar: [],
+      roller: { igu: [], ih: [], dsp: [] }, sonlanan: [], kirmizi: {}, ham: null, yalnizEkSayfa: true }; ks.kayitlar.push(k); map.set(s.sicil, k); return k; };
+    for (const sf of sayfalar || []) {
+      const ad = norm(sf.ad), tamam = /tamamlanmayan/.test(ad), sifir = /sifir/.test(ad);
+      if (!tamam && !sifir) continue;
+      const bi = baslikSatiri(sf.aoa, /(sicil|sgk|detsis)/);
+      const B = (sf.aoa[bi] || []).map(norm);
+      const kol = re => B.findIndex(h => h && !TC.test(h) && re.test(h));
+      const iS = kol(/(sicil|sgk|detsis)/), iF = kol(/unvan/), iT = kol(/tehlike/), iC = kol(/calisan/);
+      if (iS < 0) continue;
+      for (const row of sf.aoa.slice(bi + 1)) {
+        if (!row) continue;
+        const s = sicilOku(row[iS]); if (!s.sicil) continue;
+        const k = map.get(s.sicil) || yeni(s, row[iF] ? String(row[iF]).trim() : "");
+        if (!k.tehlike && iT >= 0) k.tehlike = tehlikeKodu(row[iT]);
+        if (tamam) {
+          for (const r of ROLLER) {
+            const etk = { igu: /\bigu\b/, ih: /\bih\b/, dsp: /\bdsp\b/ }[r];
+            const iK = B.findIndex(h => etk.test(h) && !/(sure|tarih|tc)/.test(h)), iSu = B.findIndex(h => etk.test(h) && /sure/.test(h)), iB = B.findIndex(h => etk.test(h) && /bitis/.test(h));
+            const kisi = iK >= 0 ? temizIsim(row[iK]) : "";
+            if (!kisi) continue;
+            ozet.tamamlanmayan++;
+            k.sonlanan.push({ rol: r, kisi, sure: iSu >= 0 ? sayi(row[iSu]) : null, ds: "sonlanmis", durum: "Süresi içinde onaylanmadığı için sonlandı (Katip: Tamamlanmayan Sözleşmeler)",
+              neden: "", bitis: iB >= 0 && row[iB] != null ? String(row[iB]).trim() : "", kaynak: "tamamlanmayan" });
+          }
+          if (iC >= 0 && k.calisan == null) k.calisan = sayi(row[iC]);
+        } else {
+          ozet.sifir++;
+          const iB = kol(/bitis/), iN = kol(/neden/);
+          k.calisan = 0;
+          k.sifir = { bitis: iB >= 0 && row[iB] != null ? String(row[iB]).trim() : "", neden: iN >= 0 && row[iN] != null ? String(row[iN]).trim() : "" };
+        }
+      }
+    }
+    return ozet;
+  }
+  const rolKisi = (k, r) => (k ? k.roller[r].map(g => g.kisi).filter(Boolean).join("; ") : "");
+  const rolSure = (k, r) => { if (!k) return null; const v = k.roller[r].map(g => g.sure).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+  const rolDurum = (k, r) => (k ? [...new Set(k.roller[r].map(g => g.durum).filter(Boolean))].join("; ") : "");
+  const rolVar = (k, r) => !!(k && k.roller[r].some(g => g.kisi || g.sure));
+
+  // ---------- CRM proje kaydı ----------
+  function alanBul(alanlar, re, haric) {
+    for (const [e, v] of Object.entries(alanlar || {})) { const n = norm(e); if (re.test(n) && !(haric && haric.test(n))) return { etiket: e, deger: v }; }
+    return null;
+  }
+  function crmKaydi(p) {
+    const A = p.alanlar || {};
+    const d = (re, haric) => { const x = alanBul(A, re, haric); return x ? String(x.deger || "").trim() : ""; };
+    const etiket = (re, haric) => { const x = alanBul(A, re, haric); return x ? x.etiket : ""; };
+    const sic = sicilOku(d(/sgk sicil/, /tur/));
+    const uzmanHam = d(/^atanan uzman/), doktorHam = d(/^atanan (doktor|hekim)/), dspHam = d(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/);
+    // CRM'de süre alanları "Uzman Görev Saati" ve "Doktor Görev Saati". DSP için CRM'de süre alanı yok (İlker, 11 Aralık); yalnız isim okunur.
+    const sureEt = { igu: etiket(/(uzman).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), ih: etiket(/(doktor|hekim).*(gorev saat|sure|dakika|\bdk\b)/, /durum/), dsp: "" };
+    // CRM'de DSP alanı "Atanan Diğer Sağ. Per." ("İSG Profesyoneli Atama ve Hizmet Süreleri" başlığı altında) yalnız DSP atanacak projede açılır.
+    return {
+      pid: p.pid, projeNo: p.projeNo || (p.pid ? "S" + p.pid : ""), proje: p.proje || "", musteri: p.musteri || "",
+      sicil: sic.sicil, sicilHam: sic.ham, sicilSorun: sic.sorun,
+      calisan: sayi(d(/calisan sayisi/)), tehlike: tehlikeKodu(d(/tehlike sinifi/)), tehlikeHam: d(/tehlike sinifi/),
+      atamaTuru: d(/osgb atama turu/), projeTuru: d(/^proje turu/), birlestirme: d(/hizmet birlestirme/),
+      // CRM "Hizmet Kapsam Alanı": İlker yalnız NAZTEKNİK bölgesini izler, diğer bölgeler raporda ayrı sayfada (11 Aralık).
+      bolge: d(KAPSAM_RE), bolgeEtiket: etiket(KAPSAM_RE),
+      kisi: { igu: temizIsim(uzmanHam), ih: temizIsim(doktorHam), dsp: temizIsim(dspHam) },
+      ham: { igu: uzmanHam, ih: doktorHam, dsp: dspHam },
+      sure: { igu: sureEt.igu ? sayi(A[sureEt.igu]) : null, ih: sureEt.ih ? sayi(A[sureEt.ih]) : null, dsp: sureEt.dsp ? sayi(A[sureEt.dsp]) : null },
+      // CRM'de "İsg Katip Uzman/Hekim/Dsp Onay Durumu" alanları (Onaylı / Gerekli Değil / Firma Onayında), İlker'in 25 Kasım raporu.
+      katipOnay: { igu: d(/katip.*uzman.*onay|katip.*onay.*uzman/), ih: d(/katip.*(hekim|doktor).*onay|katip.*onay.*(hekim|doktor)/), dsp: d(/katip.*(dsp|diger sag).*onay|katip.*onay.*(dsp|diger sag)/) },
+      // DSP alanı açık ama "Gerekli Değil" yazıyorsa DSP beklenmez.
+      dspAcik: !!etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/) && !/(gerekli degil|kapsam disi)/.test(norm(dspHam)),
+      sureEtiket: sureEt, dspEtiket: etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/)
+    };
+  }
+
+  // Bölge ayrımı (İlker, 11 Aralık): Hizmet Kapsam Alanı'nda anahtar (varsayılan NAZTEKNİK) geçen proje "ic", başka değer "dis",
+  // alan boş ya da yok "bos". Büyük/küçük harf, İ/I ve boşluk farkı yok sayılır. Boş olan elenmez, ana raporda işaretlenir.
+  const BOLGE_VARSAYILAN = "NAZTEKNİK";
+  // CRM'de alan adı kısaltılmış olabilir: "Hiz Kapsama Alanı" (İlker'in yazdığı) ya da "Hizmet Kapsam Alanı".
+  const KAPSAM_RE = /\bhiz(met)? kapsam/;
+  // İlker'in yazdığı bölge değeri; bölgedeki bir proje bulunamazsa süzgeç bu değerle denenir.
+  const BOLGE_DEGER_ORNEK = "Naz Teknik Bölgesi";
+  const bolgeAnahtarlari = a => String(a == null ? "" : a).split(",").map(x => norm(x).replace(/\s+/g, "")).filter(Boolean);
+  function bolgeDurumu(c, anahtar) {
+    const v = norm(c && c.bolge).replace(/\s+/g, "");
+    if (!v) return "bos";
+    const an = bolgeAnahtarlari(anahtar);
+    return an.some(a => v.includes(a)) ? "ic" : "dis";
+  }
+  function bolgeAyir(crmList, anahtar) {
+    const ic = [], dis = [], bos = [];
+    for (const c of crmList) { const d = bolgeDurumu(c, anahtar); (d === "ic" ? ic : d === "dis" ? dis : bos).push(c); }
+    const alanVar = crmList.some(c => c.bolgeEtiket || c.bolge);
+    const ana = crmList.filter(c => bolgeDurumu(c, anahtar) !== "dis");
+    const anaSicil = new Set(ana.map(c => c.sicil).filter(Boolean));
+    const disSicil = new Set(dis.map(c => c.sicil).filter(s => s && !anaSicil.has(s)));
+    return { ic, dis, bos, ana, disSicil, alanVar };
+  }
+  function bolgeDagilimi(crmList) {
+    const m = new Map();
+    for (const c of crmList) { const v = String(c.bolge || "").trim() || "(boş)"; m.set(v, (m.get(v) || 0) + 1); }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }
+
+  // OSGB = uzman + hekim; çok tehlikeli ve eşik üstü çalışanda DSP de. Yalnız İSG = uzman, yalnız hekim = hekim.
+  function gerekliRoller(c, katipCalisan, kurallar) {
+    const K = kurallar || VARSAYILAN_KURALLAR;
+    // CRM "Proje Türü": OSGB = uzman + hekim; İş Güvenliği Uzmanı = uzman; İşyeri Hekimi = hekim; Diğer Sağlık Personeli = yalnız DSP (İlker, 11 Aralık).
+    const t = norm(c.atamaTuru), pt = norm(c.projeTuru);
+    let igu = false, ih = false, yalnizDsp = false, kaynak = "";
+    if (pt && /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(pt)) {
+      if (/osgb/.test(pt)) { igu = ih = true; } else if (/(guvenlik|uzman)/.test(pt)) igu = true; else if (/(hekim|doktor)/.test(pt)) ih = true; else yalnizDsp = true;
+      kaynak = "Proje Türü";
+    } else if (t) { igu = /(\bigu\b|guvenlik|uzman|osgb)/.test(t); ih = /(hekim|doktor|\bih\b|osgb)/.test(t); kaynak = "OSGB Atama Türü"; }
+    if (/(kapsam disi|gerekli degil)/.test(norm(c.ham && c.ham.igu))) igu = false;
+    if (/(kapsam disi|gerekli degil)/.test(norm(c.ham && c.ham.ih))) ih = false;
+    const n = katipCalisan != null ? katipCalisan : c.calisan;
+    // DSP: yalnız DSP projesi; ya da OSGB + çok tehlikeli + eşik üstü çalışan; ya da CRM'de "Atanan Diğer Sağ. Per." alanı açılmış (alan yalnız DSP atanacaksa açılır).
+    const dsp = yalnizDsp || (igu && ih && c.tehlike === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10)) || !!c.dspAcik;
+    return { igu, ih, dsp, kaynak };
+  }
+
+  // Sonlanma nedeni: Katip Excel'indeki durum ve neden metninden okunur (İlker, 11 Aralık).
+  // "onay" = süresi içinde onaylanmadığı için düştü (yeniden atama adayı); "iptal" = OSGB ya da işveren iptal etti (öneri yok); "" = okunamadı.
+  function sonlanmaNedeni(x) {
+    const t = norm((x.durum || "") + " " + (x.neden || ""));
+    if (/(onaylanmad|onay(lama)? sure|surede onay|suresi icinde onay|onay vermed|onaylamad)/.test(t)) return "onay";
+    if (/(iptal|fesih|feshed|vazgec|istifa|is akdi)/.test(t)) return "iptal";
+    return "";
+  }
+
+  // SGK sicilinin son 3 hanesi aracı (alt işveren) numarasıdır; ilk 23 hane aynı şantiyedir. 000 = ana işveren.
+  const sicilKok = s => (s && s.length === SICIL_UZUNLUK ? s.slice(0, 23) : "");
+  const araciNo = s => (s && s.length === SICIL_UZUNLUK ? s.slice(23) : "");
+  // Rolün onay durumu: Katip Excel'inde varsa oradan, yoksa CRM'deki "İsg Katip ... Onay Durumu" alanından.
+  function onayDurumu(c, k, r) {
+    const kat = k ? k.roller[r].filter(g => g.ds) : [];
+    if (kat.length) {
+      const ds = kat.some(g => g.ds === "aktif") ? "aktif" : kat.some(g => g.ds === "bekliyor") ? "bekliyor" : kat[0].ds;
+      return { ds, metin: [...new Set(kat.map(g => g.durum))].join("; "), kaynak: "Katip Excel" };
+    }
+    const v = c && c.katipOnay ? c.katipOnay[r] : "";
+    if (v) return { ds: durumSinifi(v), metin: v, kaynak: "CRM" };
+    if (k && rolVar(k, r)) return { ds: "", metin: "", kaynak: "Katip Excel (durum kolonu yok)" };
+    return { ds: "", metin: "", kaynak: "" };
+  }
+
+  // ---------- eşleştirme (tam sicil) ----------
+  function eslestir(crmList, katipList) {
+    const kMap = new Map(katipList.map(k => [k.sicil, k]));
+    const sayac = new Map();
+    crmList.forEach(c => { if (c.sicil) sayac.set(c.sicil, (sayac.get(c.sicil) || 0) + 1); });
+    const eslesen = [], crmYalniz = [], kullanilan = new Set();
+    for (const c of crmList) {
+      const k = c.sicil && !c.sicilSorun ? kMap.get(c.sicil) : null;
+      if (k) { eslesen.push({ c, k, ayniSicil: sayac.get(c.sicil) }); kullanilan.add(k.sicil); } else crmYalniz.push(c);
+    }
+    const katipYalniz = katipList.filter(k => !kullanilan.has(k.sicil));
+    return { eslesen, crmYalniz, katipYalniz };
+  }
+
+  // Eşleşmeyen sicil için öneri: aynı uzunlukta, yalnız 2.–5. haneleri farklı Katip sicili; ya da 1–2 hane farklı olan.
+  // Bu yalnız ipucudur; eşleştirme yapılmaz, İlker'e sorulur.
+  const BOS_KELIME = /^(ltd|sti|as|a s|san|tic|ve|insaat|turizm|gida|ins|taah|limited|sirketi|anonim|ortakligi|is|org|paz|hiz|hizmetleri|sanayi|ticaret)$/;
+  const anlamliKelime = a => norm(a).split(" ").filter(x => x.length >= 3 && !BOS_KELIME.test(x));
+  function sicilOnerisi(s, katipList, ad) {
+    if (!s) return "";
+    const kendi = anlamliKelime(ad);
+    const isimBenzer = x => kendi.length && anlamliKelime(x).some(w => kendi.includes(w));
+    const nace = [], yakin = [];
+    for (const k of katipList) {
+      const t = k.sicil, kad = k.firma || k.musteri || "";
+      if (!t || t.length !== s.length || t === s) continue;
+      const fark = []; for (let i = 0; i < s.length; i++) if (s[i] !== t[i]) fark.push(i + 1);
+      if (fark.every(i => i >= 2 && i <= 5)) nace.push(`yalnız ${fark.join(",")}. hanesi farklı (işkolu kodu bölümü): ${kad || t}`);
+      else if (fark.length <= 2 && isimBenzer(kad)) yakin.push(`${fark.length} hane farklı, adı benzer: ${kad}`);
+    }
+    const oneriler = nace.concat(yakin).slice(0, 2);
+    if (!oneriler.length && s.length < SICIL_UZUNLUK) {
+      const k = katipList.find(x => x.sicil && x.sicil.length === SICIL_UZUNLUK && x.sicil.startsWith(s.slice(0, 12)) && isimBenzer(x.firma || x.musteri));
+      if (k) oneriler.push(`CRM sicili eksik haneli; Katip'te aynı başlangıçlı ve adı benzer sicil var: ${k.firma || k.musteri}`);
+    }
+    return oneriler.join(" · ");
+  }
+
+  // ---------- geçmiş (M2 ve M10 için; yalnız bu tarayıcıda) ----------
+  const gun = d => (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
+  function gecmisOnceki(g, sicil, tarih) {
+    const x = g.s[sicil]; if (!x) return null;
+    const once = (arr) => { let v = null; for (const [d, n] of arr || []) if (d < tarih) v = n; return v; };
+    return { c: once(x.c), r: once(x.r) };
+  }
+  function gecmisGuncelle(g, katipList, tarih) {
+    g = g || { gunler: [], s: {} };
+    if (!g.gunler.includes(tarih)) g.gunler.push(tarih);
+    g.gunler.sort();
+    const bugun = new Set();
+    for (const k of katipList) {
+      bugun.add(k.sicil);
+      const x = g.s[k.sicil] || (g.s[k.sicil] = { a: "", c: [], r: [] });
+      if (k.firma) x.a = k.firma;
+      const roller = ROLLER.filter(r => rolVar(k, r)).join("|");
+      const koy = (arr, v) => {
+        const i = arr.findIndex(e => e[0] === tarih);
+        if (i >= 0) arr[i][1] = v;
+        else { const son = arr.length ? arr[arr.length - 1][1] : undefined; if (son !== v) arr.push([tarih, v]); }
+      };
+      if (k.calisan != null) koy(x.c, k.calisan);
+      koy(x.r, roller);
+    }
+    for (const [s, x] of Object.entries(g.s)) if (!bugun.has(s)) {
+      const son = x.r.length ? x.r[x.r.length - 1] : null;
+      if (son && son[1] !== "YOK" && son[0] <= tarih) { if (son[0] === tarih) son[1] = "YOK"; else x.r.push([tarih, "YOK"]); }
+    }
+    // 400 günden eski kayıtlar silinir.
+    const sinir = gun(new Date(new Date(tarih).getTime() - 400 * 864e5));
+    g.gunler = g.gunler.filter(d => d >= sinir);
+    return g;
+  }
+  function sifirTarihi(g, sicil) {
+    const x = g && g.s[sicil]; if (!x || !x.c.length) return null;
+    let d = null; for (let i = x.c.length - 1; i >= 0; i--) { if (x.c[i][1] === 0) d = x.c[i][0]; else break; }
+    return d ? { tarih: d, ilkKayit: x.c[0][1] === 0 && x.c[0][0] === d } : null;
+  }
+
+  // ---------- rapor sayfaları ----------
+  const M1_BASLIK = ["CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "CRM çalışan sayısı",
+    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre"];
+
+  function raporHazirla(crmList, katipSonuc, opts) {
+    const o = opts || {};
+    const K = o.kurallar || VARSAYILAN_KURALLAR, tarih = o.tarih || gun(new Date()), g = o.gecmis || null;
+    // Bölge (İlker, 11 Aralık): yalnız Hizmet Kapsam Alanı bu bölge olan projeler raporlanır; alanı boş olan raporda kalır
+    // ve işaretlenir, başka bölgenin projesi rapora alınmaz. Katip zaten yalnız kendi bölgemizi gösterir, Katip satırları ayıklanmaz.
+    let bolge = null;
+    if (o.bolge) {
+      const b = bolgeAyir(crmList, o.bolge);
+      if (b.alanVar) { bolge = b; crmList = b.ana; }
+    }
+    // CRM görev saati saat olarak yazılır (İlker, 11 Aralık); panel varsayılanı "saat". Birim verilmezse fark işaretlenmez.
+    const birim = o.crmSureBirim === "dk" || o.crmSureBirim === "saat" ? o.crmSureBirim : "";
+    const crmDk = v => v == null ? null : birim === "saat" ? Math.round(v * 60) : birim === "dk" ? v : null;
+    const katipList = katipSonuc.kayitlar;
+    const E = eslestir(crmList, katipList);
+    const sayfalar = [], vurgu = {};
+    const isaret = (sayfa, r, c, renk) => { (vurgu[sayfa] = vurgu[sayfa] || []).push([r, c, renk || "sari"]); };
+    const fmtTarih = d => d ? d.split("-").reverse().join(".") : "";
+
+    // M1: Uzman / Hekim / DSP
+    const m1 = {};
+    for (const r of ROLLER) {
+      const ad = ROL_AD[r];
+      const rows = [M1_BASLIK.map(h => h === "Katip çalışan sayısı" ? `Katip çalışan sayısı (${fmtTarih(tarih)})` :
+        h === "Katip'teki süre" ? "Katip'teki süre (dk)" :
+        h === "CRM'deki süre" ? (r === "dsp" ? "CRM'deki süre (CRM'de DSP süre alanı yok)" : birim === "saat" ? "CRM'deki süre (dk; CRM'de saat, ×60)" : birim === "dk" ? "CRM'deki süre (dk)" : "CRM'deki süre (birimi seçilmedi, karşılaştırılmadı)") : h)];
+      for (const { c, k } of E.eslesen) {
+        const ger = gerekliRoller(c, k.calisan, K);
+        if (!ger[r] && !rolVar(k, r) && !c.kisi[r]) continue;
+        const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
+        rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
+          // Süreler dakika olarak yazılır (İlker, 11 Aralık): CRM'deki saat 60 ile çarpılır.
+          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs]);
+        const i = rows.length - 1;
+        if (c.calisan != null && k.calisan != null && c.calisan !== k.calisan) { isaret(ad, i, 5); isaret(ad, i, 6); }
+        if (!kk && ger[r]) isaret(ad, i, 7, "kirmizi");
+        else if (kk && ck && !ayniKisi(kk, ck)) { isaret(ad, i, 7); isaret(ad, i, 8); }
+        const csDk = crmDk(cs);
+        if (ks != null && csDk != null && ks !== csDk) { isaret(ad, i, 9); isaret(ad, i, 10); }
+      }
+      m1[r] = rows;
+      sayfalar.push({ ad, satirlar: rows });
+    }
+
+    // Eşleşmedi
+    const es = [["Taraf", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Neden", "Olası düzeltme (öneri, onaysız uygulanmaz)"]];
+    for (const c of E.crmYalniz) {
+      const neden = c.sicilSorun ? "CRM sicili: " + c.sicilSorun : "Bu sicil Katip Excel'inde yok (NACE değişmiş, atama yok ya da sicil hatalı olabilir)";
+      es.push(["CRM'de var, Katip'te yok", c.musteri, "", c.projeNo, c.proje, c.sicilHam, neden, sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje)]);
+    }
+    for (const k of E.katipYalniz) {
+      const ozet = ROLLER.filter(r => rolVar(k, r)).map(r => ROL_AD[r] + ": " + (rolKisi(k, r) || "?")).join(" · ");
+      es.push(["Katip'te var, CRM'de aktif proje yok", "", k.firma, "", "", k.sicilHam || k.sicil,
+        (k.sicilSorun ? "Katip sicili: " + k.sicilSorun + ". " : "") + (ozet ? "Katip'te atama: " + ozet : "Katip'te atama yok"), sicilOnerisi(k.sicil, crmList.filter(c => c.sicil), k.firma)]);
+    }
+    sayfalar.push({ ad: "Eşleşmedi", satirlar: es });
+
+    // M2: haftalık kontrol
+    const hk = [["Liste", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "Ayrıntı"]];
+    const bolum = t => hk.push([t, "", "", "", "", "", ""]);
+    bolum("1. CRM'de var, Katip'te ataması yok");
+    let n1 = 0;
+    for (const { c, k } of E.eslesen) {
+      const ger = gerekliRoller(c, k.calisan, K);
+      for (const r of ROLLER) if (ger[r] && !rolVar(k, r)) {
+        n1++;
+        const bek = k.sonlanan.filter(s => s.rol === r).length ? "Bu rolde sonlanmış sözleşme var" : "";
+        const dspAlanYok = r === "dsp" && !c.dspAcik ? (c.dspEtiket ? "CRM'de DSP alanında \"Gerekli Değil\" yazıyor" : "CRM'de DSP alanı (Atanan Diğer Sağ. Per.) açılmamış") : "";
+        hk.push(["", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], [`CRM'e göre gerekli (${ger.kaynak || "kural"})`, dspAlanYok, bek].filter(Boolean).join(". ")]);
+      }
+    }
+    if (!n1) hk.push(["", "Yok", "", "", "", "", ""]);
+    bolum("2. Ataması düşmüş yerler (önceki çalışmaya göre)");
+    let n2 = 0;
+    if (g && g.gunler.some(d => d < tarih)) {
+      const kMap = new Map(katipList.map(k => [k.sicil, k]));
+      const crmBySicil = new Map(crmList.map(c => [c.sicil, c]));
+      for (const [s, x] of Object.entries(g.s)) {
+        const once = gecmisOnceki(g, s, tarih); if (!once || !once.r || once.r === "YOK") continue;
+        const k = kMap.get(s); const simdi = k ? ROLLER.filter(r => rolVar(k, r)) : [];
+        const dusen = once.r.split("|").filter(r => r && !simdi.includes(r));
+        const c = crmBySicil.get(s);
+        for (const r of dusen) {
+          n2++;
+          hk.push(["", c ? c.musteri : "", (k && k.firma) || x.a, c ? c.projeNo : "", s, ROL_AD[r],
+            k ? "Önceki çalışmada atama vardı, bugün yok" : "Sicil bugünkü Katip Excel'inde hiç yok"]);
+        }
+      }
+      if (!n2) hk.push(["", "Yok", "", "", "", "", ""]);
+    } else hk.push(["", "İlk çalışma: karşılaştırma bir sonraki çalışmadan itibaren yapılır", "", "", "", "", ""]);
+    bolum("3. Zamanında onaylanmadığı için sonlanan sözleşmeler");
+    let n3 = 0;
+    const crmBySicil2 = new Map(crmList.map(c => [c.sicil, c]));
+    const iptal = [];
+    for (const k of katipList) for (const s of k.sonlanan) {
+      const ned = sonlanmaNedeni(s);
+      if (ned !== "onay") { iptal.push({ k, s, ned }); continue; }
+      n3++;
+      const c = crmBySicil2.get(k.sicil);
+      hk.push(["", c ? c.musteri : "", k.firma, c ? c.projeNo : "", k.sicilHam || k.sicil, s.rol ? ROL_AD[s.rol] : "",
+        [s.kisi, s.durum, s.neden, s.bitis ? "Bitiş: " + s.bitis : ""].filter(Boolean).join(" · ")]);
+    }
+    if (!n3) hk.push(["", katipSonuc.durumKolonuVar === false ? "Excel'de sözleşme durumu kolonu bulunamadı" : "Yok", "", "", "", "", ""]);
+    if (iptal.length) {
+      bolum("3b. Başka nedenle sonlanan sözleşmeler (OSGB ya da işveren iptali; yeniden atama önerilmez)");
+      for (const { k, s, ned } of iptal) {
+        const c = crmBySicil2.get(k.sicil);
+        hk.push(["", c ? c.musteri : "", k.firma, c ? c.projeNo : "", k.sicilHam || k.sicil, s.rol ? ROL_AD[s.rol] : "",
+          [ned === "iptal" ? "İptal" : "Neden okunamadı, kontrol edin", s.kisi, s.durum, s.neden, s.bitis ? "Bitiş: " + s.bitis : ""].filter(Boolean).join(" · ")]);
+      }
+    }
+    bolum("4. Çalışan sayısı sıfır olanlar (atamaları otomatik düşer; sözleşme çekilmez, sözleşme taslağına girmez)");
+    let n4 = 0;
+    const gunFark = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
+    for (const k of katipList) if (k.calisan === 0) {
+      n4++;
+      const c = crmBySicil2.get(k.sicil);
+      const z = g ? sifirTarihi(g, k.sicil) : null;
+      let ay = "Bugün ilk kez görüldü (daha eski olabilir)";
+      if (k.sifir && k.sifir.bitis) ay = `Katip'e göre sözleşmeler ${k.sifir.bitis} tarihinde sonlandı` + (k.sifir.neden ? ` (${k.sifir.neden})` : "");
+      else if (z) { const f = gunFark(z.tarih, tarih); const kova = f >= 180 ? "180 günden fazla" : f >= 60 ? "60–180 gün" : f >= 30 ? "30–60 gün" : "30 günden az"; ay = `${kova} (${fmtTarih(z.tarih)}${z.ilkKayit ? " veya daha önce" : ""} tarihinden beri)`; }
+      hk.push(["", c ? c.musteri : "", k.firma, c ? c.projeNo : "", k.sicilHam || k.sicil, ROLLER.filter(r => rolVar(k, r)).map(r => ROL_AD[r]).join(", "), ay]);
+    }
+    if (!n4) hk.push(["", "Yok", "", "", "", "", ""]);
+    sayfalar.push({ ad: "Haftalık Kontrol", satirlar: hk, bolumler: true });
+
+    // M3: süre kontrolü (2. aşama)
+    const sk = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM proje sınıfı", "Katip sınıfı",
+      "Katip çalışan", "Asgari süre (dk)", "Katip'teki süre (dk)", "Fark (dk)", "Not"]];
+    const dk = K.dakika_calisan_basina_ay || {};
+    const skSatir = [];
+    for (const { c, k } of E.eslesen) {
+      const ger = gerekliRoller(c, k.calisan, K);
+      for (const r of ROLLER) {
+        if (!rolVar(k, r)) continue;
+        const sinif = c.tehlike || k.tehlike;
+        const birim = dk[r] && dk[r][sinif];
+        const ks = rolSure(k, r);
+        if (k.calisan == null || !birim || ks == null) {
+          if (ger[r]) skSatir.push([9, "Hesaplanamadı", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan, "", ks,
+            "", [k.calisan == null ? "çalışan sayısı yok" : "", !birim ? "tehlike sınıfı yok ya da bu rol için kural yok" : "", ks == null ? "Katip süresi yok" : ""].filter(Boolean).join(", ")]);
+          continue;
+        }
+        const asgari = k.calisan * birim, fark = ks - asgari;
+        const cokTaseron = c.tehlike === "cok" && k.tehlike && k.tehlike !== "cok";
+        let durum, sira, not = "";
+        if (fark < 0) { durum = "Yetersiz: yukarı güncellenecek"; sira = 1; }
+        else if (fark > 0 && cokTaseron) { durum = "Fazla ama aşağı çekilmez"; sira = 4; not = "CRM'de çok tehlikeli proje; Katip'te " + TEHLIKE_AD[k.tehlike] + ". Süre proje sınıfına göre kalır."; }
+        else if (fark > 0) { durum = "Fazla: asgariye çekilebilir"; sira = 2; not = "Yalnız otomatik güncelleme onayı olanlar seçilir (Katip'te kontrol edin)"; }
+        else { durum = "Uygun"; sira = 5; }
+        if (cokTaseron && fark <= 0) not = "Çok tehlikeli proje taşeronu: süre proje sınıfına göre hesaplandı";
+        skSatir.push([sira, durum, c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], k.calisan, asgari, ks, fark, not]);
+      }
+    }
+    skSatir.sort((a, b) => a[0] - b[0]).forEach(s => sk.push(s.slice(1)));
+    sk.forEach((s, i) => { if (i && /^Yetersiz/.test(s[0])) isaret("Süre Kontrolü", i, 0, "kirmizi"); else if (i && /aşağı çekilmez/.test(s[0])) isaret("Süre Kontrolü", i, 0); });
+    sayfalar.push({ ad: "Süre Kontrolü", satirlar: sk });
+
+    // M5: atama süzgeci (2. aşama)
+    const az = [["Sonuç", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "CRM'de atanan kişi", "Katip çalışan", "Dayanak"]];
+    const azS = [];
+    for (const { c, k } of E.eslesen) {
+      // İlker (11 Aralık): çalışan sayısı 0'a düşen firmanın ataması otomatik düşer, sözleşmesi çekilmez; atama önerilmez.
+      if (k.calisan === 0) { azS.push([4, "Çalışan sayısı 0: atama ve sözleşme yok", c.musteri, k.firma, c.projeNo, c.sicilHam, "", "", 0, "Haftalık Kontrol 4. bölüm"]); continue; }
+      const ger = gerekliRoller(c, k.calisan, K);
+      for (const r of ROLLER) {
+        const var_ = rolVar(k, r);
+        if (ger[r] && !var_) {
+          // Sözleşmesi sonlanmış (ör. belirlenen sürede onaylanmadığı için) rol yeniden atama adayıdır.
+          // Yalnız süresi içinde onaylanmadığı için düşen sözleşme yeniden atama adayıdır; iptal edilenler değil (İlker, 11 Aralık).
+          const son = k.sonlanan.filter(x => (x.rol === r || !x.rol) && sonlanmaNedeni(x) === "onay");
+          const sonNot = son.length ? ". Süresi içinde onaylanmadığı için düşmüş: yeniden atama" : "";
+          azS.push([1, "Atanacak", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r] || "CRM'de isim yok", k.calisan, ger.kaynak + ": " + (c.atamaTuru || c.projeTuru) + sonNot]);
+        }
+        else if (!ger[r] && var_) azS.push([2, "Hizmet alınmıyor görünüyor ama Katip'te atama var", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r], k.calisan, (ger.kaynak || "CRM") + ": " + (c.atamaTuru || c.projeTuru || "boş")]);
+      }
+    }
+    for (const k of E.katipYalniz) azS.push([3, "Listeden çıkar: CRM'de aktif proje yok", "", k.firma, "", k.sicilHam || k.sicil, "", "", k.calisan, "Eşleşmedi sayfasına bakın"]);
+    azS.sort((a, b) => a[0] - b[0]).forEach(s => az.push(s.slice(1)));
+    sayfalar.push({ ad: "Atama Süzgeci", satirlar: az });
+
+    // Atanacaklar (İlker, 11 Aralık): gün aralığından bağımsız ana kontrol. CRM'deki her aktif projede Proje Türü'nün gerektirdiği
+    // her rol Katip "Atama Durumu"nda atanmış mı? Katip'in kırmızısına tek başına güvenilmez: yalnız hekim alan yerde uzman da kırmızıdır.
+    // Satırlar Katip dosyasının düzenindedir (T.C. kolonları yok); sonuna atanacak rol ve açıklama eklenir.
+    const hb = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.hamBaslik : ["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Çalışan Sayısı", "Tehlike Sınıfı"];
+    const hIdx = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.hamIdx : { igu: -1, ih: -1, dsp: -1 };
+    const hSicil = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.sicilHam : 1;
+    const EK = ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Hizmet kapsam alanı", "Açıklama"];
+    const at = [["Sonuç", ...hb, ...EK]];
+    const atS = [];
+    const kMapA = new Map(katipList.map(k => [k.sicil, k]));
+    const katipSatir = (k, c) => {
+      if (k && k.ham) return k.ham.slice();
+      const r = hb.map(() => "");
+      if (!katipSonuc.hamBaslik || !katipSonuc.hamBaslik.length) { r[0] = k ? k.firma : ""; r[2] = k && k.calisan != null ? k.calisan : ""; r[3] = k ? TEHLIKE_AD[k.tehlike] : ""; }
+      else if (k) { const iF = hb.findIndex(h => /unvan/.test(norm(h))); if (iF >= 0) r[iF] = k.firma; }
+      if (hSicil >= 0) r[hSicil] = k ? (k.sicilHam || k.sicil) : (c ? c.sicilHam : "");
+      return r;
+    };
+    const bosSure = (k, r) => {
+      const son = k ? (k.sonlanan || []).filter(x => x.rol === r && x.bitis) : [];
+      if (son.length) return `Son sözleşme ${son[son.length - 1].bitis} tarihinde bitti (${sonlanmaNedeni(son[son.length - 1]) === "onay" ? "süresi içinde onaylanmadı" : "sonlandı"})`;
+      if (g && k && g.s[k.sicil]) {
+        const x = g.s[k.sicil]; let vardi = "", dustu = "";
+        for (const [d, v] of x.r || []) { if (d >= tarih) break; if (String(v).split("|").includes(r)) { vardi = d; dustu = ""; } else if (vardi && !dustu) dustu = d; }
+        if (dustu) return `${fmtTarih(dustu)} çalıştırmasından beri yok (en son ${fmtTarih(vardi)} günü vardı)`;
+        if (g.gunler.some(d => d < tarih)) return `Araç ilk çalıştığı ${fmtTarih(g.gunler[0])} gününden beri boş`;
+      }
+      return "Bilinmiyor (Katip tarih vermiyor; araç bundan sonra izler)";
+    };
+    const atSay = { firma: 0, igu: 0, ih: 0, dsp: 0, kontrol: 0, bolgeBos: 0 };
+    const ekle = (sira, sonuc, k, c, roller, ne, aciklama) => {
+      const satir = katipSatir(k, c);
+      atS.push({ sira, sicil: k ? k.sicil : c ? c.sicil : "", roller, bolgeBos: !!(bolge && c && bolgeDurumu(c, o.bolge) === "bos"), satir: [sonuc, ...satir, roller.map(r => ROL_AD[r]).join(" + "), ne, c ? c.musteri : "", c ? c.projeNo : "", c ? (c.projeTuru || c.atamaTuru) : "", c ? (c.bolge || (bolge ? "Boş: CRM'de doldurun" : "")) : "", aciklama] });
+    };
+    const crmGoruldu = new Set();
+    for (const c of crmList) {
+      const k = c.sicil && !c.sicilSorun ? kMapA.get(c.sicil) || null : null;
+      if (k) crmGoruldu.add(k.sicil);
+      const n = k && k.calisan != null ? k.calisan : c.calisan;
+      if (n === 0) continue; // çalışanı 0 olan firmanın ataması düşer; atama ve sözleşme yok (Haftalık Kontrol 4. bölüm)
+      if (!c.sicil || c.sicilSorun) { ekle(3, "Kontrol et", null, c, [], "", "CRM sicili okunamadı: " + (c.sicilSorun || "boş") + ". Sicili düzeltin (CRM Uyarıları)"); continue; }
+      const ger = gerekliRoller(c, n, K);
+      if (!ger.kaynak && !ger.dsp) { ekle(3, "Kontrol et", k, c, [], "", "CRM'de Proje Türü boş: hangi rolün gerektiği bilinmiyor. Proje Türünü seçin"); continue; }
+      if (!k) {
+        const roller = ROLLER.filter(r => ger[r]);
+        const oneri = sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje);
+        ekle(2, "Atanacak", null, c, roller, "Bilinmiyor: sicil Katip listesinde hiç yok",
+          "Bu sicil Katip'in Atama Durumu listesinde yok: atama hiç yapılmamış ya da CRM sicili hatalı. Önce sicili kontrol edin" + (oneri ? ". Öneri: " + oneri : ""));
+        continue;
+      }
+      let eksik = ROLLER.filter(r => ger[r] && !rolVar(k, r));
+      // DSP yalnız CRM'deki DSP alanından geliyorsa ve ne kural (çok tehlikeli + eşik) ne Katip'in kırmızısı DSP istiyorsa atanacak sayılmaz, sorulur.
+      const sinifA = c.tehlike || k.tehlike;
+      const dspKural = /diger sag/.test(norm(c.projeTuru)) || (sinifA === "cok" && n != null && n >= (K.dsp_calisan_esigi || 10)) || !!(k.kirmizi || {}).dsp;
+      if (eksik.includes("dsp") && !dspKural) {
+        eksik = eksik.filter(r => r !== "dsp");
+        ekle(3, "Kontrol et", k, c, ["dsp"], "", `CRM'de DSP ${c.kisi.dsp ? "olarak " + c.kisi.dsp + " yazıyor" : "alanı açık"} ama Katip'te DSP yok ve kural DSP gerektirmiyor (${TEHLIKE_AD[sinifA] || "sınıf yok"}, ${n == null ? "çalışan sayısı yok" : n + " çalışan"}). DSP gerçekten gerekli mi, CRM'i kontrol edin`);
+      }
+      if (eksik.length) {
+        const bs = eksik.map(r => bosSure(k, r));
+        const ne = new Set(bs).size === 1 ? bs[0] : eksik.map((r, i) => ROL_AD[r] + ": " + bs[i]).join(" · ");
+        const dspNot = eksik.includes("dsp") ? `DSP gerekçesi: ${c.dspAcik ? "CRM'de DSP alanı dolu" : "çok tehlikeli ve " + (K.dsp_calisan_esigi || 10) + " ve üzeri çalışan (Katip'in de notu)"}. ` : "";
+        const crmAd = eksik.filter(r => c.kisi[r]).map(r => `CRM'de ${ROL_AD[r]}: ${c.kisi[r]}`);
+        ekle(1, "Atanacak", k, c, eksik, ne, `${ger.kaynak}: ${c.projeTuru || c.atamaTuru}. Katip'te ${eksik.map(r => ROL_AD[r]).join(" ve ")} yok. ` + dspNot +
+          (crmAd.length ? crmAd.join(", ") + " yazıyor; Katip'te atanmamış ya da düşmüş, CRM'i de kontrol edin." : ""));
+      }
+      // Katip kırmızı gösteriyor ama CRM bu rolü istemiyor: yalnız DSP için sor (Katip DSP'yi yalnız gerekince kırmızı yapar).
+      if ((k.kirmizi || {}).dsp && !ger.dsp && !rolVar(k, "dsp")) ekle(3, "Kontrol et", k, c, ["dsp"], "", "Katip DSP'yi kırmızı gösteriyor (çok tehlikeli, 10 ve üzeri çalışan) ama CRM'de DSP istenmiyor. Proje Türünü ya da DSP alanını kontrol edin");
+    }
+    for (const k of katipList) {
+      if (crmGoruldu.has(k.sicil) || k.calisan === 0 || k.yalnizEkSayfa) continue;
+      const kir = ROLLER.filter(r => (k.kirmizi || {})[r] && !rolVar(k, r));
+      if (!kir.length) continue;
+      ekle(4, "Kontrol et", k, null, kir, "", "Katip'te kırmızı rol var ama CRM'de bu sicille aktif proje yok: hangi hizmeti aldığı bilinmiyor. CRM'de projeyi ya da sicili kontrol edin");
+    }
+    atS.sort((a, b) => a.sira - b.sira || String(a.satir[1]).localeCompare(String(b.satir[1]), "tr"));
+    for (const x of atS) {
+      at.push(x.satir); const i = at.length - 1;
+      if (x.satir[0] === "Atanacak") {
+        atSay.firma++; for (const r of x.roller) atSay[r]++;
+        isaret("Atanacaklar", i, 0, "kirmizi");
+        for (const r of x.roller) if (hIdx[r] >= 0) isaret("Atanacaklar", i, hIdx[r] + 1, "kirmizi");
+      } else { atSay.kontrol++; isaret("Atanacaklar", i, 0); }
+      if (x.bolgeBos) { atSay.bolgeBos++; isaret("Atanacaklar", i, 1 + hb.length + EK.length - 2); }
+    }
+    if (at.length === 1) at.push(["Atanacak rol yok", ...hb.map(() => ""), ...EK.map(() => "")]);
+    const atanacakSayfa = { ad: "Atanacaklar", satirlar: at };
+
+    // DSP uyarısı (İlker, 11 Aralık): çok tehlikeli sınıfta çalışan sayısı eşiğe (varsayılan 10) ulaşınca DSP ataması gerekir.
+    const esik = K.dsp_calisan_esigi || 10;
+    const kMapT = new Map(katipList.map(k => [k.sicil, k]));
+    const du = [["Durum", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Tehlike sınıfı", "Çalışan sayısı (şimdi)",
+      "Önceki çalıştırmadaki sayı", "CRM'de DSP", "DSP onay durumu", "Not"]];
+    const duS = [];
+    for (const c of crmList) {
+      const k = kMapT.get(c.sicil) || null;
+      const n = k && k.calisan != null ? k.calisan : c.calisan;
+      if (n == null || n < esik) continue;
+      const sinif = c.tehlike || (k && k.tehlike) || "";
+      if (sinif && sinif !== "cok") continue;
+      const od = onayDurumu(c, k, "dsp");
+      const adYok = !c.kisi.dsp;
+      if (od.ds === "aktif" && !adYok) continue;
+      const once = g && k ? gecmisOnceki(g, k.sicil, tarih) : null;
+      const onceN = once && once.c != null ? once.c : null;
+      const artis = onceN != null && onceN < esik ? `Çalışan sayısı önceki çalıştırmada ${onceN} idi, şimdi ${n}. ` : onceN != null ? "" : "Önceki çalıştırma verisi yok. ";
+      const dayanak = `Eşik ${esik} çalışan (İlker'in kuralı; resmi dayanak henüz doğrulanmadı).`;
+      let durum, sira;
+      if (!sinif) { durum = "Kontrol et: tehlike sınıfı yok"; sira = 2; }
+      else if (od.ds === "aktif") { durum = "Kontrol et: DSP onaylı görünüyor ama CRM'de DSP adı yok"; sira = 4; }
+      else if (od.ds === "bekliyor") { durum = "DSP ataması onay bekliyor"; sira = 3; }
+      else { durum = "DSP ataması gerekiyor"; sira = 1; }
+      duS.push([sira, durum, c.musteri, k ? k.firma : "", c.projeNo, c.proje, c.sicilHam, TEHLIKE_AD[sinif] || "", n, onceN == null ? "" : onceN,
+        c.kisi.dsp || (c.ham.dsp || "boş"), od.metin ? od.metin + " (" + od.kaynak + ")" : "yok",
+        od.ds === "aktif" ? "Onay durumu DSP var diyor, CRM'deki DSP alanı boş ya da \"Gerekli Değil\". Hangisi doğru, kontrol edin." :
+        artis + (sinif ? "Çok tehlikeli sınıf, DSP ataması gerekiyor. " : "") + dayanak]);
+    }
+    duS.sort((a, b) => a[0] - b[0]).forEach(x => du.push(x.slice(1)));
+    du.forEach((x, i) => { if (i && x[0] === "DSP ataması gerekiyor") isaret("DSP Uyarısı", i, 0, "kirmizi"); });
+    if (du.length === 1) du.push(["Yok", "", "", "", "", "", "", "", "", "", "", ""]);
+    sayfalar.push({ ad: "DSP Uyarısı", satirlar: du });
+
+    // Sözleşme durumu ve şantiye (sicil kökü) grupları. Sözleşme yalnız onaylı atamada ve çalışanı olan firmada çekilir (İlker, 11 Aralık).
+    const gruplar = new Map();
+    for (const c of crmList) { const kk = sicilKok(c.sicil); if (!kk) continue; if (!gruplar.has(kk)) gruplar.set(kk, []); gruplar.get(kk).push(c); }
+    const cogunluk = arr => { const m = new Map(); for (const c of arr) { const a = norm(c.musteri); if (a) m.set(a, (m.get(a) || 0) + 1); } let en = "", n = 0; for (const [a, v] of m) if (v > n) { en = a; n = v; } return en; };
+    const grupMusteri = new Map([...gruplar].map(([kk, arr]) => [kk, cogunluk(arr)]));
+    const sd = [["Sonuç", "Şantiye (sicil kökü)", "Aracı no", "Şantiye ana işveren (000)", "CRM müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Çalışan",
+      "Rol", "Onay durumu", "Not"]];
+    const sdS = [];
+    for (const [kk, arr] of gruplar) {
+      const ana = arr.find(c => araciNo(c.sicil) === "000");
+      for (const c of arr) {
+        const k = kMapT.get(c.sicil) || null;
+        const n = k && k.calisan != null ? k.calisan : c.calisan;
+        const baska = [...grupMusteri].find(([kk2, m]) => kk2 !== kk && m && m === norm(c.musteri) && m !== grupMusteri.get(kk));
+        const adNot = baska ? "Müşteri adı başka bir şantiyenin adı; sicil bu şantiyede. İlker'e sor." : "";
+        for (const r of ROLLER) {
+          const od = onayDurumu(c, k, r);
+          if (!od.ds || od.ds === "gereksiz" || od.ds === "sonlanmis") continue;
+          let sonuc, sira;
+          if (od.ds === "aktif" && n === 0) { sonuc = "Kontrol et: çalışan 0 ama onaylı"; sira = 1; }
+          else if (od.ds === "aktif" && n == null) { sonuc = "Kontrol et: çalışan sayısı yok"; sira = 2; }
+          else if (od.ds === "aktif") { sonuc = "Sözleşme çekilebilir"; sira = 4; }
+          else { sonuc = "Sözleşme yok: atama onay bekliyor"; sira = 3; }
+          sdS.push([kk, araciNo(c.sicil), sira, sonuc, ana ? (ana.proje || ana.musteri) : "CRM'de 000 kaydı yok", c.musteri, c.projeNo, c.proje, c.sicilHam, n == null ? "" : n,
+            ROL_AD[r], od.metin + (od.kaynak ? " (" + od.kaynak + ")" : ""), [adNot, od.ds === "aktif" && !c.kisi[r] ? "CRM'de bu rolde kişi adı yok" : ""].filter(Boolean).join(" ")]);
+        }
+      }
+    }
+    sdS.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+    sdS.forEach(x => sd.push([x[3], x[0], x[1], ...x.slice(4)]));
+    sd.forEach((x, i) => { if (!i) return; if (/^Kontrol et/.test(x[0])) isaret("Sözleşme Durumu", i, 0); if (x[11]) isaret("Sözleşme Durumu", i, 4); });
+    sayfalar.push({ ad: "Sözleşme Durumu", satirlar: sd });
+
+    // CRM Uyarıları (İlker, 11 Aralık): eskiden eksik ya da yanlış girilmiş CRM kayıtları; her satırda ne düzeltileceği yazar. Araç CRM'e yazmaz.
+    const cu = [["CRM müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Alan", "CRM'deki değer", "Katip'teki değer", "Ne yapılmalı"]];
+    const cuS = [];
+    const uy = (c, alan, crmV, katV, ne) => cuS.push([c.musteri, c.projeNo, c.proje, c.sicilHam, alan, crmV == null ? "" : crmV, katV == null ? "" : katV, ne]);
+    for (const c of crmList) {
+      const k = c.sicil ? kMapT.get(c.sicil) || null : null;
+      if (c.sicilSorun) uy(c, "Proje SGK Sicil No", c.sicilHam, "", "Sicili 26 hane olarak düzeltin (" + c.sicilSorun + ")");
+      else if (!k) uy(c, "Proje SGK Sicil No", c.sicilHam, "yok", "Bu sicil Katip Excel'inde yok: sicili ya da projenin aktifliğini kontrol edin (Eşleşmedi sayfası)");
+      if (!norm(c.projeTuru) && !norm(c.atamaTuru)) uy(c, "Proje Türü", "", "", "Proje Türünü seçin (OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli)");
+      if (!c.tehlike) uy(c, "Tehlike Sınıfı", c.tehlikeHam, k ? TEHLIKE_AD[k.tehlike] : "", "Tehlike sınıfını girin");
+      else if (k && k.tehlike && k.tehlike !== c.tehlike && c.tehlike !== "cok") uy(c, "Tehlike Sınıfı", TEHLIKE_AD[c.tehlike], TEHLIKE_AD[k.tehlike], "Sınıfı kontrol edin; Katip'teki sınıf farklı");
+      if (c.calisan == null) uy(c, "Çalışan Sayısı", "", k ? k.calisan : "", "Çalışan sayısını girin");
+      else if (k && k.calisan != null && k.calisan !== c.calisan) uy(c, "Çalışan Sayısı", c.calisan, k.calisan, "Katip'teki sayıyla güncelleyin");
+      const n = k && k.calisan != null ? k.calisan : c.calisan;
+      if (n === 0) continue; // çalışanı 0 olan firmada atama alanları beklenmez
+      const ger = gerekliRoller(c, n, K);
+      for (const r of ROLLER) {
+        const od = onayDurumu(c, k, r);
+        if (ger[r] && r !== "dsp" && !c.kisi[r]) uy(c, r === "igu" ? "Atanan Uzman" : "Atanan Doktor", c.ham[r], rolKisi(k, r), "Atanan kişiyi yazın (" + (ger.kaynak || "kural") + " bu rolü gerektiriyor)");
+        if (ger[r] && r !== "dsp" && c.kisi[r] && c.sureEtiket[r] && c.sure[r] == null) uy(c, c.sureEtiket[r], "", rolSure(k, r), "Görev saatini girin");
+        if (r === "dsp" && od.ds === "aktif" && !c.kisi.dsp) uy(c, "Atanan Diğer Sağ. Per.", c.ham.dsp || "boş", rolKisi(k, "dsp") || od.metin, "DSP onaylı görünüyor: DSP adını yazın ya da onay durumunu düzeltin");
+        if (k && c.kisi[r] && rolKisi(k, r) && !k.roller[r].some(g => ayniKisi(g.kisi, c.kisi[r]))) uy(c, "Atanan " + ROL_AD[r], c.kisi[r], rolKisi(k, r), "Atanan kişi Katip'tekiyle aynı değil: CRM'i güncelleyin");
+        const cv = c.katipOnay && c.katipOnay[r], kat = k ? k.roller[r].filter(g => g.ds) : [];
+        if (cv && kat.length && durumSinifi(cv) !== od.ds) uy(c, "İsg Katip " + ROL_AD[r] + " Onay Durumu", cv, od.metin, "Onay durumunu Katip'tekiyle güncelleyin");
+      }
+      const kk = sicilKok(c.sicil);
+      if (kk) { const baska = [...grupMusteri].find(([kk2, m]) => kk2 !== kk && m && m === norm(c.musteri) && m !== grupMusteri.get(kk)); if (baska) uy(c, "Müşteri Adı", c.musteri, "", "Müşteri adı başka bir şantiyenin; sicil bu şantiyede. Müşteri adını ya da sicili kontrol edin"); }
+    }
+    cuS.sort((a, b) => String(a[0]).localeCompare(String(b[0]), "tr") || String(a[1]).localeCompare(String(b[1])));
+    cuS.forEach(x => cu.push(x));
+    if (cu.length === 1) cu.push(["Uyarı yok", "", "", "", "", "", "", ""]);
+    sayfalar.push({ ad: "CRM Uyarıları", satirlar: cu });
+
+    // M6 (parça): sicil kontrolü
+    const sc = [["Taraf", "Ad", "Proje sipariş no", "Sicil (olduğu gibi)", "Sorun", "Olası düzeltme (öneri)"]];
+    for (const c of crmList) if (c.sicilSorun) sc.push(["CRM", c.musteri + (c.proje ? " / " + c.proje : ""), c.projeNo, c.sicilHam, c.sicilSorun, sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje)]);
+    for (const s of katipSonuc.sorunlu) sc.push(["Katip Excel", "satır " + s.satir, "", s.ham, s.sorun, ""]);
+    sayfalar.push({ ad: "Sicil Kontrolü", satirlar: sc });
+
+    // Özet (ilk sayfa)
+    const say = r => m1[r].length - 1;
+    const oz = [
+      ["Katip–CRM Eşleştirme Raporu", ""],
+      ["Rapor tarihi", fmtTarih(tarih)],
+      ["Eşleştirme", "Tam SGK sicil numarası (yalnız boşluk/nokta/tire ayraçları atılır)"],
+      ["CRM'de okunan proje", crmList.length],
+      ["Katip Excel'indeki sicil", katipList.length],
+      ["Eşleşen proje", E.eslesen.length],
+      ["Atanacaklar (firma)", `${atSay.firma} firma: ${atSay.igu} uzman, ${atSay.ih} hekim, ${atSay.dsp} DSP ataması. Kontrol et: ${atSay.kontrol}`],
+      ["Eşleşmedi (CRM tarafı)", E.crmYalniz.length],
+      ["Eşleşmedi (Katip tarafı)", E.katipYalniz.length],
+      ["Uzman / Hekim / DSP sayfası satırı", `${say("igu")} / ${say("ih")} / ${say("dsp")}`],
+      ["Katip'te ataması yok (gerekli rol)", n1],
+      ["Ataması düşmüş", n2],
+      ["Sonlanan sözleşme", n3],
+      ["Çalışan sayısı sıfır", n4],
+      ["CRM uyarısı (düzeltilecek alan)", cuS.length],
+      ["DSP uyarısı (çok tehlikeli, " + esik + "+ çalışan, DSP onaylı değil)", du.filter((x, i) => i && /^DSP ataması gerekiyor/.test(x[0])).length + " gerekiyor, " + du.filter((x, i) => i && x[0] !== "Yok" && !/^DSP ataması gerekiyor/.test(x[0])).length + " kontrol / onay bekliyor"],
+      ["Süre kuralları", `${K.kaynak || ""} (sürüm ${K.surum || "?"})`],
+      ["", ""],
+      ["Renkler", "Sarı: CRM ile Katip farklı. Kırmızı: gerekli rolde Katip ataması yok / süre yetersiz."],
+      ["CRM görev saati birimi", birim === "saat" ? "Saat (Katip dakikasıyla karşılaştırırken 60 ile çarpıldı)" : birim === "dk" ? "Dakika" : "Seçilmedi: CRM süresi olduğu gibi yazıldı, Katip ile farkı işaretlenmedi"],
+      ["DSP süresi", "CRM'de DSP süre alanı yok; DSP için yalnız isim karşılaştırılır"],
+      ["Not", "Araç hiçbir yere yazmaz. Eşleşmeyenler tahmin edilmez; Eşleşmedi sayfasındaki öneriler yalnız ipucudur."]
+    ];
+    if (bolge) {
+      oz.splice(4, 0,
+        ["Bölge (Hizmet Kapsam Alanı)", `Yalnız "${o.bolge}" projeleri: ${bolge.ic.length} proje.` + (bolge.bos.length ? ` Alanı boş ${bolge.bos.length} proje de bu raporda, Atanacaklar'da sarı işaretli.` : "") + (bolge.dis.length ? ` Başka bölgedeki ${bolge.dis.length} proje rapora alınmadı.` : "")],
+        ["Bölge notu", "Katip'te olup CRM'de bulunamayan sicil, CRM'de Hizmet Kapsam Alanı boş ya da farklı girilmiş bir proje olabilir; Eşleşmedi sayfasından CRM'de kontrol edin."]);
+    } else if (o.bolge) oz.splice(4, 0, ["Bölge (Hizmet Kapsam Alanı)", "CRM'de Hizmet Kapsam Alanı bulunamadı: bölge ayrımı yapılmadı, tüm projeler bu raporda"]);
+    (o.uyarilar || []).forEach(u => oz.push(["Uyarı", u]));
+    sayfalar.unshift(atanacakSayfa);
+    sayfalar.unshift({ ad: "Özet", satirlar: oz, ozet: true });
+
+    return { sayfalar, vurgu, E, sayilar: { eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay,
+      bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
+  }
+
+  // ---------- Firma grubu raporu (İlker'in 25 Kasım Fuzul Excel'i biçiminde) ----------
+  // Grup: müşteri ya da proje adı verilen adlardan birini içeren CRM projeleri + aynı sicil kökünü (şantiyeyi) paylaşan tüm kayıtlar.
+  // Her şantiye (sicil kökü) ayrı sayfa. Çalışan sayısı Katip Excel'inden (güncel), proje ve şirket adı CRM'den.
+  const GRUP_BASLIK = ["Müşteri Adı", "Sipariş Adı/No", "Atanan Diğer Sağ. Per.", "Atanan Doktor", "Atanan Uzman", "Çalışan Sayısı",
+    "İsg Katip Dsp Onay Durumu", "İsg Katip Hekim Onay Durumu", "İsg Katip Uzman Onay Durumu", "Proje SGK Sicil No-1", "Tehlike Sınıfı", "AÇIKLAMA"];
+  // İlker'in önceki Fuzul Excel'inden şantiye sayfa adlarını öğrenir: her sayfadaki sicillerin kökü → sayfa adı.
+  function sayfaAdlariOku(sayfalar) {
+    const m = {};
+    for (const s of sayfalar || []) for (const r of s.aoa || []) for (const v of r || []) {
+      const x = sicilOku(v); if (x.sicil && !x.sorun) { const kk = sicilKok(x.sicil); if (kk && !m[kk]) m[kk] = s.ad; }
+    }
+    return m;
+  }
+  function grupRaporu(crmList, katipSonuc, opts) {
+    const o = opts || {}, K = o.kurallar || VARSAYILAN_KURALLAR, tarih = o.tarih || gun(new Date());
+    const esik = K.dsp_calisan_esigi || 10;
+    const adlar = (o.adlar || []).map(norm).filter(Boolean);
+    if (!adlar.length) throw new Error("Firma adı verilmedi");
+    const adRe = new RegExp("(^|\\s)(" + adlar.map(a => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")");
+    const katipList = (katipSonuc && katipSonuc.kayitlar) || [];
+    const kMap = new Map(katipList.map(k => [k.sicil, k]));
+    const kokler = new Set(crmList.filter(c => adRe.test(norm(c.musteri)) || adRe.test(norm(c.proje))).map(c => sicilKok(c.sicil)).filter(Boolean));
+    const gruplar = new Map([...kokler].map(kk => [kk, { crm: [], katip: [] }]));
+    for (const c of crmList) { const g = gruplar.get(sicilKok(c.sicil)); if (g) g.crm.push(c); }
+    const crmSicil = new Set(crmList.map(c => c.sicil));
+    for (const k of katipList) { const g = gruplar.get(sicilKok(k.sicil)); if (g && !crmSicil.has(k.sicil)) g.katip.push(k); }
+    // Şantiye adı: CRM'de o kökte en çok geçen müşteri adı (İlker sayfa adını sonra değiştirebilir).
+    const cogu = arr => { const m = new Map(); for (const c of arr) if (c.musteri) m.set(c.musteri, (m.get(c.musteri) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1])[0]?.[0] || ""; };
+    const grupAdi = new Map([...gruplar].map(([kk, g]) => [kk, cogu(g.crm)]));
+    const sayfalar = [], vurgu = {}, kullanilan = new Set();
+    const ozet = [["Şantiye (sayfa)", "Sicil kökü", "Kayıt", "Toplam çalışan (Katip)", "İşaretli satır"]];
+    const sonuclar = [...gruplar].sort((a, b) => (grupAdi.get(a[0]) || "").localeCompare(grupAdi.get(b[0]) || "", "tr"));
+    for (const [kk, g] of sonuclar) {
+      const ad0 = (o.sayfaAdlari && o.sayfaAdlari[kk]) || grupAdi.get(kk) || kk;
+      let ad = ad0.replace(/[\\/?*\[\]:]/g, " ").slice(0, 31).trim(), i = 2;
+      while (kullanilan.has(ad)) ad = ad0.slice(0, 27).trim() + " (" + i++ + ")";
+      kullanilan.add(ad);
+      const satirlar = [GRUP_BASLIK]; let toplam = 0, isaretli = 0;
+      const kayit = [...g.crm.map(c => ({ c, k: kMap.get(c.sicil) || null })), ...g.katip.map(k => ({ c: null, k }))]
+        .sort((a, b) => araciNo((a.c || a.k).sicil).localeCompare(araciNo((b.c || b.k).sicil)));
+      for (const { c, k } of kayit) {
+        const n = k && k.calisan != null ? k.calisan : c ? c.calisan : null;
+        if (k && k.calisan != null) toplam += k.calisan;
+        const od = r => onayDurumu(c, k, r);
+        const not = [], renk = [];
+        if (!c) not.push("CRM'de bu sicilde aktif proje yok; ad Katip'ten");
+        if (c && !k) not.push("Katip Excel'inde bu sicil yok; çalışan sayısı CRM'den");
+        if (c && k && c.calisan != null && k.calisan != null && c.calisan !== k.calisan) not.push(`CRM'de çalışan ${c.calisan}`);
+        if (c) { const baska = [...grupAdi].find(([kk2, m]) => kk2 !== kk && m && norm(m) === norm(c.musteri) && norm(m) !== norm(grupAdi.get(kk))); if (baska) { not.push("Müşteri adı başka şantiyenin; sicil bu şantiyede, kontrol edin"); renk.push(0); } }
+        const aktif = ROLLER.some(r => od(r).ds === "aktif");
+        if (n === 0 && aktif) { not.push("Çalışan 0 ama onaylı atama var: kontrol edin"); renk.push(5); }
+        const sinif = (c && c.tehlike) || (k && k.tehlike) || "";
+        const dspOd = od("dsp");
+        if (sinif === "cok" && n != null && n >= esik && dspOd.ds !== "aktif") { not.push(`Çok tehlikeli, çalışan ${n}: DSP ataması gerekiyor (eşik ${esik}, İlker'in kuralı)`); renk.push(6, "k"); }
+        if (c && k) for (const r of ROLLER) { const kat = k.roller[r].filter(x => x.ds); const cv = c.katipOnay && c.katipOnay[r]; if (kat.length && cv && durumSinifi(cv) !== od(r).ds) not.push(`CRM'de ${ROL_AD[r]} onay durumu: ${cv}`); }
+        const sat = [c ? c.musteri : (k.firma || ""), c ? c.proje : "", c ? c.ham.dsp : rolKisi(k, "dsp"), c ? c.ham.ih : rolKisi(k, "ih"), c ? c.ham.igu : rolKisi(k, "igu"),
+          n == null ? "" : n, od("dsp").metin, od("ih").metin, od("igu").metin, (c ? c.sicilHam : k.sicilHam) || (c || k).sicil,
+          (c && c.tehlikeHam) || TEHLIKE_AD[sinif] || "", not.join(". ")];
+        satirlar.push(sat);
+        const ri = satirlar.length - 1;
+        if (not.length) { isaretli++; (vurgu[ad] = vurgu[ad] || []).push([ri, 11, renk.includes("k") ? "kirmizi" : "sari"]); }
+        renk.filter(x => x !== "k").forEach(ci => (vurgu[ad] = vurgu[ad] || []).push([ri, ci, renk.includes("k") && ci === 6 ? "kirmizi" : "sari"]));
+      }
+      sayfalar.push({ ad, satirlar, baslik: `${grupAdi.get(kk) || ad} · sicil kökü ${kk} · çalışan sayıları Katip ${tarih.split("-").reverse().join(".")}` });
+      ozet.push([ad, kk, satirlar.length - 1, toplam, isaretli]);
+    }
+    ozet.push([], ["Not", "Şantiye = SGK sicilinin ilk 23 hanesi (son 3 hane aracı no; 000 ana işveren). Proje ve şirket adları CRM'den. Araç hiçbir yere yazmaz."]);
+    sayfalar.unshift({ ad: "Özet", satirlar: ozet });
+    return { sayfalar, vurgu };
+  }
+
+  // ---------- M10: aylık çalışan sayısı ----------
+  function aylikSayfa(g, yilAy) {
+    const [y, m] = yilAy.split("-").map(Number);
+    const gunSay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const calisti = new Set((g.gunler || []).filter(d => d.startsWith(yilAy)));
+    const bas = ["Sicil no", "Firma"]; for (let d = 1; d <= gunSay; d++) bas.push(String(d)); bas.push("Aylık ortalama", "Son gün sayısı");
+    const rows = [bas];
+    for (const [s, x] of Object.entries(g.s || {})) {
+      const deger = d => { let v = null; for (const [t, n] of x.c) if (t <= d) v = n; return v; };
+      const satir = [s, x.a]; const vals = [];
+      for (let d = 1; d <= gunSay; d++) {
+        const t = `${yilAy}-${String(d).padStart(2, "0")}`;
+        const v = calisti.has(t) ? deger(t) : null; satir.push(v); if (v != null) vals.push(v);
+      }
+      if (!vals.length) continue;
+      satir.push(Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10, vals[vals.length - 1]);
+      rows.push(satir);
+    }
+    rows.push([]); rows.push(["Not", "Boş gün: araç o gün çalıştırılmadı. Değerler yalnız aracın çalıştığı günlerin Katip Excel'inden gelir."]);
+    return rows;
+  }
+
+  // ---------- M4: personel kalan süre raporu ----------
+  function tarihOku(v) {
+    if (v == null || v === "") return null;
+    if (v instanceof Date) return v;
+    if (typeof v === "number" && v > 20000 && v < 80000) return new Date(Date.UTC(1899, 11, 30) + v * 864e5);
+    const m = String(v).match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/); if (m) return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1]));
+    const m2 = String(v).match(/(\d{4})-(\d{2})-(\d{2})/); if (m2) return new Date(Date.UTC(+m2[1], +m2[2] - 1, +m2[3]));
+    return null;
+  }
+  function personelRaporu(aoa, esl, opts) {
+    const o = opts || {}, K = o.kurallar || VARSAYILAN_KURALLAR, bugun = o.bugun ? new Date(o.bugun) : new Date();
+    const al = (row, k) => (esl[k] != null && esl[k] >= 0 ? row[esl[k]] : undefined);
+    const kisiler = [];
+    aoa.forEach(row => {
+      const ad = al(row, "ad"); if (!ad || !String(ad).trim()) return;
+      const rolHam = norm(al(row, "rol")), sinif = String(al(row, "sinif") || "").trim().toUpperCase().replace(/[^ABC]/g, "").slice(0, 1);
+      let rol = /(\bdsp\b|diger sag|hemsire|saglik memuru|saglik teknisyen)/.test(rolHam) ? "dsp" : /(hekim|doktor)/.test(rolHam) ? "ih" : /(uzman|guvenlik|igu)/.test(rolHam) ? "igu" : "";
+      if (!rol) rol = sinif ? "igu" : (o.varsayilanRol || "");
+      const n = k => sayi(al(row, k));
+      kisiler.push({ ad: String(ad).trim(), rol, sinif, toplam: n("toplam"), devam: n("devam"), isgBek: n("isgBek"), isvBek: n("isvBek"), bloke: n("bloke"),
+        kalan: n("kalan"), onerilen: n("onerilen"), vize: tarihOku(al(row, "vize")), cokT: n("cokT"), tehT: n("tehT"), azT: n("azT"), tc: al(row, "tc") == null ? "" : String(al(row, "tc")) });
+    });
+    // Tüm süreler dakika (İlker, 11 Aralık: kalan süreler dakika olarak görünmeli).
+    const bas = ["Ad soyad", "Sınıf", "Toplam (dk)", "Devam eden (dk)", "İSG prof. onayında bekleyen (dk)", "İşveren onayında bekleyen (dk)", "Bloke (dk)",
+      "Kalan dk (yalnız onaylılar düşülmüş)", "Kalan dk (onay bekleyenler de düşülmüş)", "Önerilen atanabilir (dk, eklenti)", "Formül tutuyor mu", "Vize geçerlilik", "T.C. kimlik no"];
+    const vurgu = {};
+    const satir = p => {
+      const bek = (p.isgBek || 0) + (p.isvBek || 0);
+      const kalan2 = p.kalan == null ? null : p.kalan - bek;
+      const tutar = p.onerilen == null || kalan2 == null ? "" : (p.onerilen === kalan2 ? "Evet" : "Hayır");
+      return [p.ad, p.sinif, p.toplam, p.devam, p.isgBek, p.isvBek, p.bloke, p.kalan, kalan2, p.onerilen, tutar, p.vize ? p.vize.toISOString().slice(0, 10).split("-").reverse().join(".") : "", p.tc];
+    };
+    const vizeKirmizi = (ad, rows, p) => { if (p.vize && (p.vize - bugun) / 864e5 <= 30) (vurgu[ad] = vurgu[ad] || []).push([rows.length - 1, 11, "kirmizi"]); };
+    const sayfalar = [];
+    const uz = [bas];
+    for (const s of ["A", "B", "C", ""]) {
+      const grup = kisiler.filter(p => p.rol === "igu" && p.sinif === s); if (!grup.length) continue;
+      uz.push([s ? s + " sınıfı" : "Sınıfı okunamayan"]);
+      grup.sort((a, b) => (b.kalan || 0) - (a.kalan || 0)).forEach(p => { uz.push(satir(p)); vizeKirmizi("İş Güvenliği Uzmanları", uz, p); });
+    }
+    sayfalar.push({ ad: "İş Güvenliği Uzmanları", satirlar: uz, bolumler: true });
+    const hk = [bas]; const tam = K.hekim_tam_zamanli_dk || 11700;
+    for (const [baslik, f] of [["Tam zamanlı (toplam " + tam + " dk ve üzeri)", p => (p.toplam || 0) >= tam], ["Part-time", p => (p.toplam || 0) < tam]]) {
+      const grup = kisiler.filter(p => p.rol === "ih" && f(p)); if (!grup.length) continue;
+      hk.push([baslik]); grup.forEach(p => { hk.push(satir(p)); vizeKirmizi("İşyeri Hekimleri", hk, p); });
+    }
+    sayfalar.push({ ad: "İşyeri Hekimleri", satirlar: hk, bolumler: true });
+    const ds = [bas]; kisiler.filter(p => p.rol === "dsp").forEach(p => { ds.push(satir(p)); vizeKirmizi("DSP", ds, p); });
+    sayfalar.push({ ad: "DSP", satirlar: ds });
+    const st = [["Grup", "Kişi", "Çok tehlikeli dk", "Tehlikeli dk", "Az tehlikeli dk", "Önerilen atanabilir dk", "Kalan dk (onaylılar düşülmüş)"]];
+    const topla = (grup, k) => grup.reduce((a, p) => a + (p[k] || 0), 0);
+    const gruplar = [["A sınıfı uzman", p => p.rol === "igu" && p.sinif === "A"], ["B sınıfı uzman", p => p.rol === "igu" && p.sinif === "B"], ["C sınıfı uzman", p => p.rol === "igu" && p.sinif === "C"],
+      ["İşyeri hekimi", p => p.rol === "ih"], ["DSP", p => p.rol === "dsp"], ["Rolü okunamayan", p => !p.rol]];
+    for (const [ad, f] of gruplar) { const g = kisiler.filter(f); if (!g.length && ad === "Rolü okunamayan") continue; st.push([ad, g.length, topla(g, "cokT"), topla(g, "tehT"), topla(g, "azT"), topla(g, "onerilen"), topla(g, "kalan")]); }
+    sayfalar.push({ ad: "İstatistik", satirlar: st });
+    return { sayfalar, vurgu, kisiSayisi: kisiler.length, rolsuz: kisiler.filter(p => !p.rol).length };
+  }
+
+  const CEKIRDEK = { SURUM, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
+    katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
+    durumSinifi, sicilKok, araciNo, grupRaporu, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi };
+  if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
+
+  // =====================================================================
+  // TARAYICI: CRM okuma, Excel okuma/yazma, panel
+  // =====================================================================
+  // Aynı sürüm açıksa gösterilir; başka sürüm açıksa (ör. deneme yer imi) eski panel kaldırılıp bu sürüm açılır.
+  if (window.__katipCrm) {
+    if (window.__katipCrm.surum === SURUM) { window.__katipCrm.goster(); return; }
+    const eski = document.getElementById("katip-crm-host"); if (eski) eski.remove();
+  }
+  if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici yalnızca MyBasicCRM içinde çalışır."); return; }
+
+  const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
+  const ESZAMANLI = 4, ONBELLEK_SAAT = 20;
+  const A_CRM = "katipCrm_v1_crm", A_GECMIS = "katipCrm_v1_gecmis", A_KOLON = "katipCrm_v1_kolon_", A_KURAL = "katipCrm_v1_kuralSurum", A_BIRIM = "katipCrm_v1_crmSureBirim", A_BOLGE = "katipCrm_v1_bolge", A_SUZGEC = "katipCrm_v1_bolgeSuzgec";
+  const SORGU_TUR = {
+    "Proje Aktivasyon Durumu | Aktif": { val: "Aktif", ftype: "0", id: "66", unit: "list", endval: null, option: null, mx: 0 },
+    "Proje Türü | OSGB": { val: "OSGB", ftype: "0", id: "9", unit: "list", endval: null, option: null, mx: 0 },
+    "Proje Türü | İş Güvenliği Uzmanı": { val: "İş Güvenliği Uzmanı", ftype: "0", id: "9", unit: "list", endval: null, option: null, mx: 0 },
+    "Proje Türü | PEŞİN-OSGB": { val: "PEŞİN-OSGB", ftype: "0", id: "9", unit: "list", endval: null, option: null, mx: 0 }
+  };
+  const SORGU_TUM = { "Proje Aktivasyon Durumu | Aktif": SORGU_TUR["Proje Aktivasyon Durumu | Aktif"] };
+
+  const jsonOku = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+  const jsonYaz = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  const scriptYukle = (src, kontrol) => new Promise(res => {
+    if (kontrol()) return res(true);
+    const sc = document.createElement("script"); sc.src = src; sc.onload = () => res(!!kontrol()); sc.onerror = () => res(false); document.head.appendChild(sc);
+  });
+  const xlsxHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js", () => window.XLSX);
+  const exceljsHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js", () => window.ExcelJS);
+
+  // ---------- CRM okuma (dosya denetçisi ile aynı yöntem, yalnız okur) ----------
+  const al = async (url, opt) => {
+    for (let i = 0; i < 3; i++) {
+      // 30 sn'de yanıt gelmeyen istek kesilir ve yeniden denenir; okuma takılı kalmaz.
+      const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const zs = ac ? setTimeout(() => ac.abort(), 30000) : null;
+      try { const r = await fetch(url, Object.assign({ credentials: "include" }, opt, ac ? { signal: ac.signal } : {})); if (r.ok) return await r.text(); } catch (e) {}
+      finally { if (zs) clearTimeout(zs); }
+      await new Promise(r => setTimeout(r, 800 * (i + 1)));
+    }
+    throw new Error("Okunamadı: " + url);
+  };
+  const html = t => new DOMParser().parseFromString(t, "text/html");
+  async function projeListesi(sorgu, durdu, tekSayfa) {
+    const liste = new Map(); let previous = 0, sayfa = 0;
+    while (!durdu()) {
+      const body = new URLSearchParams({ shownone: "", sortshowjob: "", qvdatesort: 0, scrolling: sayfa ? 1 : 0, previous,
+        orgtypeid: 0, filterclose: "", query: encodeURI(JSON.stringify(sorgu)) });
+      const t = await al("/qv_jobs_ajax.php", { method: "POST", body });
+      const [govde, baslik = ""] = t.split(":-:-:");
+      const ids = [...new Set((govde.match(/selectjob\.php\?aid=(\d+)/g) || []).map(s => s.split("=")[1]))];
+      ids.forEach(id => liste.set(id, true));
+      const m = baslik.match(/previous=(\d+)/); const endof = /endof=1/.test(baslik);
+      durumYaz(`CRM proje listesi alınıyor… ${liste.size}`);
+      if (tekSayfa || !ids.length || endof || !m || +m[1] === previous) break;
+      previous = +m[1]; sayfa++;
+    }
+    return [...liste.keys()];
+  }
+  // Satırdaki id/name özniteliklerinden sayılar; k = özniteliğin kalıbı (ör. "Rowcust_#@0"), satırlar arasında karşılaştırmak için.
+  const numaralar = (r, b, v) => {
+    const out = [];
+    [r, b, v, ...r.querySelectorAll("[id],[name]")].forEach(x => [x.id, x.getAttribute && x.getAttribute("name")].forEach(t => {
+      const m = String(t || "").match(/\d+/g); if (!m) return;
+      const kal = String(t).replace(/\d+/g, "#");
+      m.forEach((n, i) => { const k = kal + "@" + i; if (!out.some(o => o.k === k && o.n === n)) out.push({ k, n }); });
+    }));
+    return out;
+  };
+  async function projeOku(pid) {
+    const d = html(await al("/selectjob.php?aid=" + pid));
+    const alanlar = {}; let bolgeAlan = null; const kalib = [];
+    d.querySelectorAll('[id^="Rowcust_"]').forEach(r => {
+      const b = r.querySelector('[id^="custhead"]'), v = r.querySelector('[id^="custvalue"]');
+      if (!b || !v) return;
+      const c = v.cloneNode(true); c.querySelectorAll('script,style,input,[id^="lineno"]').forEach(x => x.remove());
+      const etiket = b.textContent.replace(/\s+/g, " ").trim(), deger = c.textContent.replace(/\s+/g, " ").trim();
+      if (etiket && !(etiket in alanlar)) alanlar[etiket] = deger;
+      // Hizmet Kapsam Alanı satırının alan numarası adayları: CRM proje listesi süzgecinde bu numara kullanılır.
+      if (!bolgeAlan && KAPSAM_RE.test(norm(etiket))) {
+        bolgeAlan = { etiket, deger, numaralar: numaralar(r, b, v) };
+      }
+      // Sınama: liste sorgusunda Proje Aktivasyon Durumu 66, Proje Türü 9 numarasıyla geçer. Bu satırlarda
+      // o numaranın hangi öznitelikte durduğu, Hizmet Kapsam satırında doğru numarayı seçmeye yarar.
+      const ne = norm(etiket);
+      if (/^proje aktivasyon durumu/.test(ne)) kalib.push(...numaralar(r, b, v).filter(x => x.n === "66").map(x => x.k));
+      else if (/^proje turu/.test(ne)) kalib.push(...numaralar(r, b, v).filter(x => x.n === "9").map(x => x.k));
+    });
+    if (bolgeAlan) {
+      // Sınamada tutan öznitelikteki numara öne alınır; tekrarlar atılır.
+      const sira = [...bolgeAlan.numaralar.filter(x => kalib.includes(x.k)), ...bolgeAlan.numaralar.filter(x => !kalib.includes(x.k))];
+      bolgeAlan = { etiket: bolgeAlan.etiket, deger: bolgeAlan.deger, adaylar: [...new Set(sira.map(x => x.n))], kalib: kalib.length ? [...new Set(kalib)] : null };
+    }
+    // Yalnız gereken alanlar saklanır.
+    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme|hiz(met)? kapsam)/.test(norm(e)) && !TC.test(norm(e))));
+    const metin = (d.body ? d.body.textContent : "").replace(/\s+/g, " ");
+    const m = metin.match(/gönder\s+(.*?)\s+(S\d+)\s+Müşteri\s+(.*?)\s+İlgili/);
+    return { pid, proje: m ? m[1] : "", projeNo: m ? m[2] : "S" + pid, musteri: m ? m[3] : "", alanlar: gerekli, bolgeAlan };
+  }
+
+  // Bölge süzgeci (İlker, 11 Aralık): CRM proje listesi yalnız Hizmet Kapsam Alanı bu bölge olan projelerle alınır,
+  // diğer projelerin sayfası hiç açılmaz. Alan numarası bölgedeki bir projenin sayfasından bulunur, süzgeç sınanır
+  // (sonuç boş değil, tüm listeden küçük ve o projeyi içeriyor) ve hatırlanır. Kurulamazsa tüm projeler okunur, bölgeye göre ayıklanır.
+  const suzgecSorgu = (sorgu, s) => Object.assign({}, sorgu, { [(s.etiket || "Hizmet Kapsam Alanı") + " | " + s.val]: { val: s.val, ftype: "0", id: String(s.id), unit: "list", endval: null, option: null, mx: 0 } });
+  async function bolgeListesi(sorgu, anahtar, durdu, ob) {
+    const okunan = new Map();
+    const kayitli = jsonOku(A_SUZGEC);
+    if (kayitli && kayitli.anahtar === anahtar && kayitli.id && kayitli.val) {
+      durumYaz(`CRM proje listesi "${kayitli.val}" süzgeciyle alınıyor…`);
+      const ids = await projeListesi(suzgecSorgu(sorgu, kayitli), durdu);
+      if (ids.length) return { ids, suzgec: kayitli, okunan };
+    }
+    const tum = await projeListesi(sorgu, durdu);
+    const tani = { acilan: 0, alanli: 0, degerler: {}, denenen: [], kalib: null, sebep: "" };
+    const bitti = sebep => (tani.sebep = sebep, { ids: tum, suzgec: null, okunan, tumSay: tum.length, tani });
+    // Önce önbellekte bölgesi tutan projeler denenir; yoksa listeden sırayla birkaç proje açılır.
+    const onbellekte = tum.filter(id => ob[id] && ob[id].p && bolgeDurumu(crmKaydi(ob[id].p), anahtar) === "ic");
+    const adaylar = [...onbellekte.slice(0, 3), ...tum.filter(id => !onbellekte.includes(id)).slice(0, 40)];
+    let alan = null, icPid = null;
+    for (let j = 0; j < adaylar.length && !durdu(); j++) {
+      const pid = adaylar[j];
+      durumYaz(`Bölge süzgeci kuruluyor: "${anahtar}" bölgesinden bir proje aranıyor (${j + 1})…`);
+      let p; try { p = await projeOku(pid); } catch (e) { continue; }
+      okunan.set(pid, p); tani.acilan++;
+      const ba = p.bolgeAlan; if (!ba) continue;
+      tani.alanli++; if (ba.kalib) tani.kalib = ba.kalib;
+      if (ba.deger) tani.degerler[ba.deger] = (tani.degerler[ba.deger] || 0) + 1;
+      if (!alan) alan = ba;
+      if (ba.deger && bolgeDurumu({ bolge: ba.deger }, anahtar) === "ic") { alan = ba; icPid = pid; break; }
+    }
+    if (durdu()) return bitti("durduruldu");
+    if (!alan) return bitti("alan");
+    // Bölgedeki bir projenin değeri yoksa İlker'in yazdığı değer denenir (anahtarla uyuşuyorsa).
+    const deger = icPid ? alan.deger : bolgeDurumu({ bolge: BOLGE_DEGER_ORNEK }, anahtar) === "ic" ? BOLGE_DEGER_ORNEK : "";
+    if (!deger) return bitti("deger");
+    for (const id of alan.adaylar.slice(0, 8)) {
+      if (durdu()) return bitti("durduruldu");
+      const s = { anahtar, id, val: deger, etiket: alan.etiket };
+      tani.denenen.push(id);
+      durumYaz(`Bölge süzgeci sınanıyor: "${deger}" (alan no ${id})…`);
+      // İlk sayfa süzgeçsiz listeyle aynıysa CRM bu numarayı tanımadı demektir; tüm liste boşuna alınmaz.
+      const ilk = await projeListesi(suzgecSorgu(sorgu, s), durdu, true);
+      if (!ilk.length || ilk.join() === tum.slice(0, ilk.length).join()) continue;
+      const ids = await projeListesi(suzgecSorgu(sorgu, s), durdu);
+      if (!ids.length || ids.length >= tum.length || (icPid && !ids.includes(icPid))) continue;
+      // Doğrulama: süzülen listenin ilk iki projesi gerçekten bu bölgede mi?
+      let dogru = true;
+      for (const pid of ids.slice(0, 2)) {
+        let p = okunan.get(pid); if (!p) { try { p = await projeOku(pid); okunan.set(pid, p); } catch (e) { continue; } }
+        if (bolgeDurumu({ bolge: p.bolgeAlan && p.bolgeAlan.deger }, anahtar) !== "ic") { dogru = false; break; }
+      }
+      if (dogru) { jsonYaz(A_SUZGEC, s); return { ids, suzgec: s, okunan, tumSay: tum.length }; }
+    }
+    return bitti("numara");
+  }
+  // Süzgeç kurulamadığında İlker'e ne olduğunu açıkça söyleyen metin (kişisel veri içermez).
+  function suzgecSebebi(t, anahtar) {
+    if (!t) return "";
+    const deg = Object.entries(t.degerler).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([v, n]) => `${v} (${n})`).join(", ");
+    if (t.sebep === "alan") return `${t.acilan} proje sayfası açıldı, hiçbirinde "Hizmet Kapsam Alanı" / "Hiz Kapsama Alanı" satırı bulunamadı.`;
+    if (t.sebep === "deger") return `Alan bulundu ama açılan ${t.acilan} projede "${anahtar}" değeri yok. Görülen değerler: ${deg || "hep boş"}.`;
+    if (t.sebep === "numara") return `Alan ve değer bulundu ama CRM listesi bu alanla süzülmedi (denenen alan no: ${t.denenen.join(", ") || "yok"}; numara sınaması ${t.kalib ? "tuttu" : "tutmadı"}).`;
+    if (t.sebep === "durduruldu") return "Durduruldu.";
+    return "";
+  }
+
+  // ---------- Excel ----------
+  async function excelOku(dosya) {
+    if (!(await xlsxHazir())) throw new Error("Excel okuma kütüphanesi yüklenemedi (internet bağlantısını kontrol edin)");
+    // cellStyles: Katip "Atama Durumu" dosyasında sözleşme durumu hücre rengiyle verilir.
+    const wb = window.XLSX.read(new Uint8Array(await dosya.arrayBuffer()), { type: "array", cellDates: false, raw: false, cellStyles: true });
+    // Sicil gibi uzun sayıları kaybetmemek için hücrenin Excel'de görünen metni alınır; sayı hücresi işaretlenir.
+    const sayfalar = wb.SheetNames.map(ad => {
+      const ws = wb.Sheets[ad]; const ref = ws["!ref"]; if (!ref) return { ad, aoa: [] };
+      const R = window.XLSX.utils.decode_range(ref); const aoa = [], renk = [];
+      for (let r = R.s.r; r <= R.e.r; r++) {
+        const row = [], rr = [];
+        for (let c = R.s.c; c <= R.e.c; c++) {
+          const h = ws[window.XLSX.utils.encode_cell({ r, c })];
+          const fg = h && h.s && h.s.fgColor && h.s.fgColor.rgb ? String(h.s.fgColor.rgb).toUpperCase().slice(-6) : "";
+          rr.push(fg);
+          if (!h) { row.push(null); continue; }
+          row.push(h.t === "n" ? h.v : (h.w != null ? h.w : h.v));
+        }
+        aoa.push(row); renk.push(rr);
+      }
+      return { ad, aoa, renk };
+    });
+    return sayfalar.filter(s => s.aoa.length);
+  }
+  const RENK = { sari: "FFFFF2CC", kirmizi: "FFF8CBAD" };
+  async function excelYaz(dosyaAdi, sayfalar, vurgu) {
+    if (!(await exceljsHazir())) throw new Error("Excel yazma kütüphanesi yüklenemedi");
+    const wb = new window.ExcelJS.Workbook();
+    for (const s of sayfalar) {
+      const ws = wb.addWorksheet(s.ad.slice(0, 31));
+      const ust = s.baslik ? 1 : 0; // grup raporunda 1. satır başlık, 2. satır kolon adları (İlker'in biçimi)
+      if (ust) { ws.addRow([s.baslik]); ws.getRow(1).font = { bold: true, size: 12 }; }
+      s.satirlar.forEach(r => ws.addRow(r.map(v => v == null ? "" : v)));
+      const enGenis = [];
+      s.satirlar.forEach(r => r.forEach((v, i) => { enGenis[i] = Math.max(enGenis[i] || 8, Math.min(50, String(v == null ? "" : v).length + 2)); }));
+      enGenis.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+      if (!s.ozet) {
+        ws.getRow(ust + 1).font = { bold: true }; ws.getRow(ust + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFDDE5F0" } };
+        ws.views = [{ state: "frozen", ySplit: ust + 1 }];
+        if (!s.bolumler && s.satirlar.length > 1) ws.autoFilter = { from: { row: ust + 1, column: 1 }, to: { row: ust + 1, column: s.satirlar[0].length } };
+        if (s.bolumler) s.satirlar.forEach((r, i) => { if (i && r.length && r.slice(1).every(v => v === "" || v == null)) ws.getRow(i + 1).font = { bold: true }; });
+      } else { ws.getColumn(1).font = { bold: true }; ws.getRow(1).font = { bold: true, size: 14 }; }
+      for (const [r, c, renk] of (vurgu && vurgu[s.ad]) || []) ws.getRow(r + ust + 1).getCell(c + 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: RENK[renk] || RENK.sari } };
+    }
+    const buf = await wb.xlsx.writeBuffer();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    a.download = dosyaAdi; document.body.appendChild(a); a.click(); a.remove();
+    if (typeof window !== "undefined") window.__katipSonDosya = { url: a.href, ad: dosyaAdi };
+  }
+
+  // ---------- kurallar (M9) ----------
+  async function kurallariAl() {
+    try {
+      if (!KOK) throw 0;
+      const r = await fetch(KOK + "kurallar.json", { cache: "no-store" }); if (!r.ok) throw 0;
+      const k = await r.json(); if (!k.dakika_calisan_basina_ay) throw 0;
+      return { k, uyari: "" };
+    } catch (e) { return { k: VARSAYILAN_KURALLAR, uyari: "kurallar.json okunamadı; yerleşik süreler kullanıldı" }; }
+  }
+
+  // ---------- panel ----------
+  // Görünüm (İlker onayı, 11 Aralık): yumuşak pastel, büyük düğmeler. Panel Shadow DOM içinde; CRM sayfasının stilleri karışmaz.
+  const KAT_CSS = `
+  :host{all:initial}
+  .kp{position:fixed;top:32px;right:20px;width:600px;max-width:calc(100vw - 40px);max-height:88vh;z-index:2147483000;display:flex;flex-direction:column;
+    background:#F7FAFA;border:1px solid #DFE7E9;border-radius:20px;box-shadow:0 12px 40px rgba(31,45,58,.16);overflow:hidden;
+    font:14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1F2D3A;text-align:left}
+  .kp *{box-sizing:border-box}
+  .ust{display:flex;align-items:center;gap:12px;padding:14px 18px;background:#fff;border-bottom:1px solid #E8EEF0}
+  .ikon{width:40px;height:40px;border-radius:12px;background:#E2F1EE;display:flex;align-items:center;justify-content:center;flex:none}
+  .bas{flex:1;min-width:0}.bas b{display:block;font-size:16px;font-weight:600}.bas span{font-size:12px;color:#5D6C7A}
+  .chip{font-size:12px;font-weight:500;padding:4px 10px;border-radius:999px;background:#EEF3F2;color:#3F5060;white-space:nowrap}
+  .kapat{width:36px;height:36px;border:1px solid #D5DFE2;border-radius:10px;background:#fff;color:#3F5060;font-size:18px;line-height:1;cursor:pointer}
+  .kapat:hover{background:#F1F5F6}
+  .govde{padding:16px 18px 18px;overflow:auto;display:flex;flex-direction:column;gap:12px}
+  .adimlar{display:flex;gap:8px}
+  .adim{flex:1;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;background:#fff;border:1px solid #E3EBED;font-size:12px;color:#5D6C7A}
+  .adim i{font-style:normal;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#EEF3F2;color:#3F5060;font-weight:600;flex:none}
+  .adim.ok{border-color:#BFE3D2;background:#F2FAF6;color:#1E6B4F}.adim.ok i{background:#2F8F83;color:#fff}
+  .gorunum{display:flex;flex-direction:column;gap:12px}.gorunum[hidden],.kart[hidden]{display:none}
+  button.is{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 14px;background:#fff;border:1px solid #E3EBED;border-radius:14px;cursor:pointer;font:inherit;color:inherit}
+  button.is:hover{border-color:#9FD3CB;background:#F7FCFB}
+  button.is i{font-style:normal;width:32px;height:32px;border-radius:10px;background:#E2F1EE;color:#226E65;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+  button.is b{display:block;font-size:14px;font-weight:600}button.is small{display:block;font-size:12px;color:#5D6C7A;margin-top:2px}
+  button.is::after{content:"›";margin-left:auto;padding-left:8px;font-size:22px;color:#8A97A3}
+  button.is.ikincil{background:transparent;border-style:dashed}
+  .isbas{display:flex;align-items:center;gap:12px}.isbas b{font-size:16px;font-weight:600}
+  button.geri{height:34px;padding:0 12px;border:1px solid #D5DFE2;border-radius:10px;background:#fff;color:#3F5060;font:inherit;font-size:13px;cursor:pointer;flex:none}
+  button.geri:hover{background:#F1F5F6}
+  .kart.ok{border-color:#BFE3D2}.kart.ok h3 i{background:#2F8F83;color:#fff}
+  .kart.ok h3::after{content:"Hazır";margin-left:auto;font-size:12px;font-weight:500;color:#1E6B4F;background:#E4F4EC;padding:2px 8px;border-radius:999px}
+  .kart{background:#fff;border:1px solid #E3EBED;border-radius:16px;padding:14px 16px}
+  .kart h3{margin:0 0 4px;font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .kart h3 i{font-style:normal;width:24px;height:24px;border-radius:8px;background:#E2F1EE;color:#226E65;font-size:13px;display:flex;align-items:center;justify-content:center}
+  .not{font-size:12px;color:#5D6C7A}
+  .satir{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .satir>label.ad{min-width:150px;font-size:13px;color:#3F5060}
+  .anah{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-right:14px}
+  .anah input{appearance:none;-webkit-appearance:none;width:34px;height:20px;border-radius:999px;background:#D5DFE2;position:relative;cursor:pointer;margin:0;flex:none;transition:background .15s}
+  .anah input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:left .15s}
+  .anah input:checked{background:#2F8F83}.anah input:checked::after{left:16px}
+  input[type=text],input:not([type]),input[type=month],select{height:36px;padding:0 10px;border:1px solid #D5DFE2;border-radius:10px;background:#fff;font:inherit;font-size:13px;color:#1F2D3A}
+  input:focus,select:focus,button:focus-visible{outline:2px solid #9FD3CB;outline-offset:1px}
+  input[type=file]{font:inherit;font-size:13px;color:#3F5060;max-width:100%}
+  input[type=file]::file-selector-button{height:36px;padding:0 14px;margin-right:10px;border:1px dashed #9FC9C2;border-radius:10px;background:#F2FAF8;color:#226E65;font:inherit;font-weight:600;cursor:pointer}
+  button.d{height:44px;padding:0 18px;border-radius:12px;font:inherit;font-weight:600;cursor:pointer;border:1px solid transparent}
+  button.d1{background:#2F8F83;color:#fff;box-shadow:0 2px 6px rgba(47,143,131,.3)}button.d1:hover{background:#226E65}
+  button.d2{background:#fff;color:#3F5060;border-color:#D5DFE2;font-weight:500}button.d2:hover{background:#F1F5F6}
+  button.d3{background:#E2F1EE;color:#226E65;border-color:#BFE0DA}button.d3:hover{background:#D3EAE5}
+  button.buyuk{width:100%;height:52px;font-size:15px}
+  button:disabled{cursor:not-allowed;opacity:.55;box-shadow:none}
+  details.ak{background:#fff;border:1px solid #E3EBED;border-radius:14px;padding:0 16px}
+  details.ak summary{list-style:none;cursor:pointer;padding:12px 0;font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px}
+  details.ak summary::-webkit-details-marker{display:none}
+  details.ak summary::after{content:"";margin-left:auto;width:8px;height:8px;border-right:2px solid #8A97A3;border-bottom:2px solid #8A97A3;transform:rotate(45deg);transition:transform .15s}
+  details.ak[open] summary::after{transform:rotate(-135deg)}
+  details.ak summary span{font-weight:400;font-size:12px;color:#5D6C7A}
+  details.ak>div{padding:0 0 14px}
+  .uyari{display:none;background:#FDF3E1;border:1px solid #F1CF9C;color:#6B4200;border-radius:12px;padding:10px 12px;font-size:13px}
+  .durum{padding:12px 14px;border-radius:12px;background:#E4F4EC;color:#1E5A44;white-space:pre-wrap;font-size:13px;min-height:20px}
+  .durum:empty{display:none}
+  .durum.hata{background:#FCEDEB;color:#A3322A}
+  .durum a{display:block;margin-top:8px;color:#226E65;font-weight:600}
+  table{border-collapse:collapse;font-size:12px}td{padding:3px 8px 3px 0}
+  td select{height:30px;font-size:12px}`;
+  const IKON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2F8F83" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7h11M8 12h11M8 17h11"/><path d="M4 7h.01M4 12h.01M4 17h.01"/></svg>`;
+  const kabuk = document.createElement("div");
+  kabuk.id = "katip-crm-host";
+  const golge = kabuk.attachShadow ? kabuk.attachShadow({ mode: "open" }) : kabuk;
+  const stil = document.createElement("style"); stil.textContent = KAT_CSS; golge.appendChild(stil);
+  const kutu = document.createElement("div");
+  kutu.className = "kp";
+  kutu.innerHTML = `
+  <div class="ust"><div class="ikon">${IKON}</div>
+    <div class="bas"><b>Katip–CRM Eşleştirici</b><span>Yalnız okur: Katip'e ve CRM'e hiçbir şey yazmaz</span></div>
+    <span class="chip">v${SURUM}</span><button class="kapat" data-k="kapat" title="Kapat">×</button></div>
+  <div class="govde">
+    <div class="uyari" data-k="kuraluyari"></div>
+    <div class="gorunum" data-k="v-menu">
+      <div class="not">Yapacağınız işi seçin. Her iş neye ihtiyaç duyduğunu ve hangi dosyanın ineceğini kendi ekranında gösterir.</div>
+      <button class="is" data-git="esles"><i>1</i><span><b>Atama kontrolü (CRM ↔ Katip)</b><small>CRM'de olup Katip'te ataması olmayan, düşen, kişisi ya da süresi farklı firmalar</small></span></button>
+      <button class="is" data-git="firma"><i>2</i><span><b>Firma raporu (Fuzul, Rossmann…)</b><small>Grup firmanın şantiyeleri ayrı sayfalarda, güncel Katip durumu</small></span></button>
+      <button class="is" data-git="pers"><i>3</i><span><b>Personel kalan süreleri (dakika)</b><small>Uzman, hekim ve DSP kalan dakikaları, vize uyarısı</small></span></button>
+      <button class="is" data-git="ay"><i>4</i><span><b>Aylık çalışan sayısı</b><small>Firma başına günlük çalışan sayıları ve aylık ortalama</small></span></button>
+      <button class="is ikincil" data-git="ayar"><i>⚙</i><span><b>Ayarlar</b><small>Bölge, CRM görev saati birimi, önbellek</small></span></button>
+      <div class="not" data-k="menuozet"></div>
+    </div>
+    <div class="gorunum" data-k="v-is" hidden>
+      <div class="isbas"><button class="geri" data-k="geri">← Ana menü</button><b data-k="isad"></b></div>
+      <div class="not" data-k="isacik"></div>
+      <div class="kart" data-kart="crm"><h3><i></i>CRM projelerini okuyun</h3>
+        <div class="not" data-k="crmozet"></div>
+        <div class="satir"><button class="d d1" data-k="crm">CRM projelerini oku</button><button class="d d2" data-k="dur" disabled>Durdur</button><span class="not" data-k="crmdurum"></span></div></div>
+      <div class="kart" data-kart="katip"><h3><i></i>Katip Excel'ini seçin</h3>
+        <div class="not">Katip Otomasyonu › 4. Hizmet Alan İşyerleri İSG Sözleşme Durumu › Raporu Oluştur ve İndir. T.C. kolonları okunmaz.</div>
+        <div class="satir"><input type="file" data-k="katipdosya" accept=".xlsx,.xls,.csv"></div><div data-k="katipkolon" style="margin-top:8px"></div></div>
+      <div class="kart" data-kart="firma"><h3><i></i>Firmayı seçin</h3>
+        <div class="satir" style="margin-top:0"><label class="ad">Firma</label><select data-k="grupfirma"></select><span class="not" data-k="gruptakvim"></span></div>
+        <div class="satir"><label class="ad">Adlar (virgülle)</label><input data-k="grupad" style="width:230px"></div>
+        <div class="not" style="margin-top:4px">CRM müşteri ya da proje adında aranır.</div>
+        <div class="satir"><label class="ad">Önceki Excel'i (bir kez)</label><input type="file" data-k="grupornek" accept=".xlsx,.xls"><span class="not" data-k="grupornekbilgi"></span></div></div>
+      <div class="kart" data-kart="pers"><h3><i></i>Katip personel Excel'ini seçin</h3>
+        <div class="not">Katip Otomasyonu › 3. Personellerin Kalan Dakikalarını Göster › Raporu İndir. T.C. kimlik no yalnız inen Excel'e geçer; araç saklamaz.</div>
+        <div class="satir"><input type="file" data-k="persdosya" accept=".xlsx,.xls,.csv"></div><div data-k="perskolon" style="margin-top:8px"></div></div>
+      <div class="kart" data-kart="ay"><h3><i></i>Ayı seçin</h3>
+        <div class="not">Çalışan sayıları, Atama kontrolü raporu her alındığında bu tarayıcıda birikir.</div>
+        <div class="satir"><input type="month" data-k="ay"><span class="not" data-k="gecmisbilgi"></span></div></div>
+      <div class="kart" data-kart="ayar"><h3><i></i>Ayarlar</h3>
+        <div class="satir"><label class="ad">Bölge (Hizmet Kapsam Alanı)</label><input data-k="bolge" style="width:170px" placeholder="NAZTEKNİK"></div>
+        <div class="not" style="margin-top:4px">Yalnız bu bölgenin projeleri okunur. Boş bırakırsanız tüm bölgeler okunur.</div>
+        <div class="satir"><label class="ad">CRM görev saati birimi</label><select data-k="birim"><option value="saat">Saat</option><option value="dk">Dakika</option><option value="">Bilinmiyor (süre farkı işaretlenmez)</option></select></div>
+        <div class="not" style="margin-top:4px">Raporlarda süreler her zaman dakika olarak yazılır; saat ise 60 ile çarpılır.</div>
+        <div class="satir"><label class="anah"><input type="checkbox" data-k="tum" checked>Tüm aktif projeler</label><label class="anah"><input type="checkbox" data-k="yeniden">Önbelleği yenile</label></div>
+        <div class="not" style="margin-top:4px">Tüm aktif projeler açıkken yalnız hekim ve yalnız DSP projeleri de gelir. Önbelleği yenile: projeler yeniden okunur (yavaş).</div></div>
+      <div class="kart" data-kart="rapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: Katip_CRM_Eslestirme_<span data-k="tarih1"></span>.xlsx</div>
+        <div class="satir"><button class="d d1 buyuk" data-k="rapor" style="opacity:.55">Atama kontrolü raporunu indir</button></div></div>
+      <div class="kart" data-kart="gruprapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: <span data-k="tarih2"></span> &lt;firma&gt;_FIRMALAR_Katip_Guncel.xlsx</div>
+        <div class="satir"><button class="d d1 buyuk" data-k="gruprapor" style="opacity:.55">Firma raporunu indir</button></div></div>
+      <div class="kart" data-kart="persrapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: Personel_Kalan_Sure_<span data-k="tarih3"></span>.xlsx · Uzmanlar, Hekimler, DSP ayrı sayfalarda, süreler dakika.</div>
+        <div class="satir"><button class="d d1 buyuk" data-k="persrapor" disabled>Personel raporunu indir</button></div></div>
+      <div class="kart" data-kart="ayrapor"><h3><i></i>Raporu indirin</h3><div class="not">İnecek dosya: Calisan_Sayisi_&lt;yıl-ay&gt;.xlsx</div>
+        <div class="satir"><button class="d d1 buyuk" data-k="ayrapor">Ay raporunu indir</button></div></div>
+    </div>
+    <div class="durum" data-k="durum"></div>
+  </div>`;
+  golge.appendChild(kutu);
+  document.body.appendChild(kabuk);
+  const $ = k => kutu.querySelector(`[data-k="${k}"]`);
+  try { $("birim").value = localStorage.getItem(A_BIRIM) || "saat"; $("bolge").value = localStorage.getItem(A_BOLGE) || BOLGE_VARSAYILAN; } catch (e) { /* tarayıcı alanı kapalı */ }
+  // Menü (İlker, 11 Aralık): Katip Otomasyonu'ndaki gibi her iş ayrı düğme; işin ekranında yalnız o işin adımları ve indireceği dosya görünür.
+  const ISLER = {
+    esles: { ad: "Atama kontrolü (CRM ↔ Katip)", acik: "CRM'deki projeleri Katip'teki atamalarla karşılaştırır: ataması olmayan, düşen, kişisi ya da süresi farklı olanlar ve haftalık kontrol listesi.", kartlar: ["crm", "katip", "rapor"] },
+    firma: { ad: "Firma raporu", acik: "Seçilen grup firmanın şantiyelerini Katip'teki güncel durumla ayrı sayfalarda verir.", kartlar: ["crm", "katip", "firma", "gruprapor"] },
+    pers: { ad: "Personel kalan süreleri", acik: "Uzman, hekim ve DSP'lerin kalan dakikalarını ayrı sayfalarda verir; vizesi 30 gün içinde bitenler kırmızı.", kartlar: ["pers", "persrapor"] },
+    ay: { ad: "Aylık çalışan sayısı", acik: "Her firmanın ay içindeki günlük çalışan sayılarını, aylık ortalamayı ve son gün sayısını verir.", kartlar: ["ay", "ayrapor"] },
+    ayar: { ad: "Ayarlar", acik: "Bu ayarlar bu tarayıcıda saklanır.", kartlar: ["ayar"] }
+  };
+  let acikIs = null;
+  const kartlar = () => [...kutu.querySelectorAll("[data-kart]")];
+  const kartOk = () => kartlar().forEach(k => k.classList.toggle("ok", (k.dataset.kart === "crm" && !!crm) || (k.dataset.kart === "katip" && !!katip) || (k.dataset.kart === "pers" && !!(pers && pers.panel))));
+  const crmOzet = () => {
+    const b = $("bolge").value.trim(), bi = $("birim").value;
+    $("crmozet").textContent = `Bölge: ${b || "tüm bölgeler"} · ${$("tum").checked ? "tüm aktif projeler" : "yalnız İSG proje türleri"} · görev saati: ${bi === "saat" ? "saat" : bi === "dk" ? "dakika" : "bilinmiyor"}. Değiştirmek için Ana menü › Ayarlar.`;
+  };
+  const menuOzet = () => {
+    const p = [crm ? `CRM: ${crm.length} proje okundu` : "CRM henüz okunmadı", katip ? `Katip Excel'i: ${katip.ad}` : "Katip Excel'i seçilmedi"];
+    $("menuozet").textContent = p.join(" · ");
+  };
+  const git = ad => {
+    acikIs = ad || null;
+    $("v-menu").hidden = !!acikIs; $("v-is").hidden = !acikIs;
+    if (!acikIs) { menuOzet(); return; }
+    const is = ISLER[acikIs]; $("isad").textContent = is.ad; $("isacik").textContent = is.acik;
+    let n = 0;
+    kartlar().forEach(k => { const var_ = is.kartlar.includes(k.dataset.kart); k.hidden = !var_; });
+    // Kartlar işin sırasına göre dizilir ve numaralanır.
+    is.kartlar.forEach(ad => { const k = kutu.querySelector(`[data-kart="${ad}"]`); k.parentNode.appendChild(k); k.querySelector("h3 i").textContent = acikIs === "ayar" ? "⚙" : String(++n); });
+    crmOzet(); kartOk();
+  };
+  kutu.querySelectorAll("[data-git]").forEach(b => { b.onclick = () => git(b.dataset.git); });
+  const durumYaz = t => { $("durum").textContent = t; $("durum").className = /^Hata/.test(t) ? "durum hata" : "durum"; };
+  // Tarayıcı otomatik indirmeyi engellerse dosya bu bağlantıdan alınır.
+  const indirLinki = () => {
+    const d = window.__katipSonDosya; if (!d) return;
+    const a = document.createElement("a"); a.href = d.url; a.download = d.ad; a.textContent = `İnmediyse tıklayın: ${d.ad}`;
+    $("durum").appendChild(a);
+  };
+  $("kapat").onclick = () => { kutu.style.display = "none"; };
+
+  let crm = null, katip = null, pers = null, durdur = false, okunuyor = false, kurallar = VARSAYILAN_KURALLAR, crmBolge = null;
+  const bugun = gun(new Date());
+
+  (async () => {
+    const { k, uyari } = await kurallariAl(); kurallar = k;
+    const once = localStorage.getItem(A_KURAL);
+    if (uyari) { $("kuraluyari").style.display = "block"; $("kuraluyari").textContent = uyari; }
+    else if (once && once !== k.surum) {
+      $("kuraluyari").style.display = "block";
+      $("kuraluyari").innerHTML = `<b>Süre kuralları değişti</b> (${esc(once)} → ${esc(k.surum)}).<br>${esc(k.kaynak)}<br>Yeni süreler bu raporda kullanılır. Asgariye çekilecek ve yükseltilecek firmalar raporun "Süre Kontrolü" sayfasındadır.`;
+    }
+    localStorage.setItem(A_KURAL, k.surum);
+    const g = jsonOku(A_GECMIS); $("gecmisbilgi").textContent = g ? `${g.gunler.length} gün kayıtlı` : "henüz kayıt yok";
+    $("ay").value = bugun.slice(0, 7);
+  })();
+
+  function kolonPaneli(yer, alanlar, aoa, anahtar, depoAnahtar, gerekliUyari) {
+    const bi = baslikSatiri(aoa, anahtar);
+    const basliklar = (aoa[bi] || []).map(x => x == null ? "" : String(x).trim());
+    const kayitli = jsonOku(depoAnahtar);
+    const esl = kolonEsle(basliklar, alanlar, kayitli);
+    const secenek = (k) => `<select data-alan="${k}" style="max-width:260px"><option value="-1">— yok —</option>${basliklar.map((b, i) => b && !(TC.test(norm(b)) && k !== "tc") ? `<option value="${i}"${esl[k] === i ? " selected" : ""}>${esc(b)}</option>` : "").join("")}</select>`;
+    yer.innerHTML = `<div style="color:#52606d;margin-bottom:4px">Kolonlar otomatik eşlendi. Yanlışsa bir kez düzeltin, hatırlanır.</div>
+      <table style="border-collapse:collapse;font-size:12px">${alanlar.map(a => `<tr><td style="padding:2px 6px 2px 0">${esc(a.ad)}${a.zorunlu ? " *" : ""}</td><td>${secenek(a.k)}</td></tr>`).join("")}</table>
+      ${gerekliUyari || ""}`;
+    const oku = () => {
+      const e = {}; yer.querySelectorAll("select").forEach(s => { e[s.dataset.alan] = +s.value; });
+      const kay = {}; for (const a of alanlar) kay[a.k] = e[a.k] >= 0 ? basliklar[e[a.k]] : "";
+      jsonYaz(depoAnahtar, kay); return e;
+    };
+    yer.querySelectorAll("select").forEach(s => { s.onchange = () => oku(); });
+    return { bi, basliklar, oku };
+  }
+
+  $("crm").onclick = async () => {
+    if (okunuyor) { durumYaz("CRM okuması zaten sürüyor. İlerleme bu kutuda ve düğmenin üstünde yazar; bitmesini bekleyin."); return; }
+    okunuyor = true; durdur = false; $("crm").disabled = true; $("crm").textContent = "Okunuyor…"; $("dur").disabled = false;
+    try {
+      const ob = $("yeniden").checked ? {} : (jsonOku(A_CRM) || {});
+      const simdi = Date.now();
+      const sorgu = $("tum").checked ? SORGU_TUM : SORGU_TUR, bolgeAn = $("bolge").value.trim();
+      let ids, okunan = new Map(), suz = null, tumSay = 0;
+      if (bolgeAn) {
+        let tani;
+        ({ ids, okunan, suzgec: suz, tumSay = 0, tani } = await bolgeListesi(sorgu, bolgeAn, () => durdur, ob));
+        // Süzgeç tutmazsa sessizce tüm listeyi okumaya geçilmez: İlker'e sorulur (İlker, 11 Aralık: 1673 projeyi okumak gereksiz).
+        if (!suz) {
+          if (durdur) throw new Error("Okuma durduruldu.");
+          const neden = `Süzgeç tutmadı: CRM listesi "${bolgeAn}" bölgesine göre süzülemedi. ${suzgecSebebi(tani, bolgeAn)}`;
+          const evet = typeof window.confirm === "function" && window.confirm(`${neden}\n\nTüm ${ids.length} projeyi tek tek okuyup bölgeyi sonra ayıklayayım mı? Bu uzun sürer.\n(Vazgeç: okuma durur.)`);
+          if (!evet) throw new Error(`${neden}\nOkuma durduruldu, ${ids.length} projenin tümü okunmadı. Bu mesajı Claude'a iletin.`);
+        }
+      }
+      else ids = await projeListesi(sorgu, () => durdur);
+      if (!ids.length) throw new Error("Proje listesi boş geldi. Sipariş / Proje sayfasını bir kez açıp tekrar deneyin.");
+      const sonuc = []; let i = 0, hata = 0;
+      const isci = async () => {
+        while (!durdur && i < ids.length) {
+          const pid = ids[i++];
+          // v: önbellek biçimi. 2'den eski kayıtlarda Hizmet Kapsam Alanı yok, yeniden okunur (v0.12).
+          let p = ob[pid] && ob[pid].v >= 2 && simdi - ob[pid].t < ONBELLEK_SAAT * 3600e3 ? ob[pid].p : null;
+          if (!p && okunan.has(pid)) { p = okunan.get(pid); ob[pid] = { t: Date.now(), p, v: 2 }; }
+          if (!p) { try { p = await projeOku(pid); ob[pid] = { t: Date.now(), p, v: 2 }; } catch (e) { hata++; } }
+          // Süzgeçle gelen projede eski önbellek kaydında alan yoksa bölge değeri süzgeçten yazılır.
+          if (p && suz && !crmKaydi(p).bolge) p = Object.assign({}, p, { alanlar: Object.assign({}, p.alanlar, { [suz.etiket || "Hizmet Kapsam Alanı"]: suz.val }) });
+          if (p) sonuc.push(p);
+          if (sonuc.length % 10 === 0) { $("crmdurum").textContent = `${sonuc.length}/${ids.length} proje`; $("crm").textContent = `Okunuyor… ${sonuc.length}/${ids.length}`; durumYaz(`CRM projeleri okunuyor: ${sonuc.length} / ${ids.length}. Bitince "… proje okundu" yazar; sonra 2. adımda Katip Excel'ini seçin.`); }
+        }
+      };
+      await Promise.all(Array.from({ length: ESZAMANLI }, isci));
+      const idSet = new Set(ids);
+      for (const k of Object.keys(ob)) if (!idSet.has(k)) delete ob[k];
+      if (!jsonYaz(A_CRM, ob)) durumYaz("Uyarı: önbellek kaydedilemedi (tarayıcı alanı dolu); bir sonraki okuma yavaş olur.");
+      let tumu = sonuc.map(crmKaydi);
+      // Bölge: başka bölgenin projesi rapora alınmaz (süzgeç kurulamadıysa burada ayıklanır).
+      const bolgeDisi = bolgeAn ? tumu.filter(c => bolgeDurumu(c, bolgeAn) === "dis").length : 0;
+      if (bolgeAn) tumu = tumu.filter(c => bolgeDurumu(c, bolgeAn) !== "dis");
+      crmBolge = bolgeAn ? { an: bolgeAn, suzgec: suz, liste: ids.length, tumSay, disi: bolgeDisi } : null;
+      // Proje Türü OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli olanlar alınır; türü boş olan da alınır (atlanmaz, sorulur).
+      crm = tumu.filter(c => !norm(c.projeTuru) || /(osgb|guvenlik|uzman|hekim|doktor|diger sag)/.test(norm(c.projeTuru)));
+      const disarida = tumu.length - crm.length;
+      const sicilsiz = crm.filter(c => !c.sicil).length;
+      const sureYok = ["igu", "ih"].filter(r => !crm.some(c => c.sureEtiket[r]));
+      $("crmdurum").textContent = `${crm.length} proje okundu${hata ? `, ${hata} okunamadı` : ""}${durdur ? " (durduruldu)" : ""}`;
+      durumYaz(`CRM: ${crm.length} aktif İSG projesi.${disarida ? ` ${disarida} proje İSG dışı türde olduğu için alınmadı.` : ""} ${sicilsiz} projede sicil boş.` + (sureYok.length ? `\nCRM'de süre alanı bulunamadı: ${sureYok.map(r => ROL_AD[r]).join(", ")} (o kolon boş kalır).` : "") +
+        (!crm.some(c => c.dspEtiket) ? "\nHiçbir projede DSP alanı (Atanan Diğer Sağ. Per.) açık değil; DSP sayfasında CRM kolonu boş kalır." : "") + bolgeOzeti());
+    } catch (e) { durumYaz("Hata: " + e.message); }
+    okunuyor = false; $("crm").disabled = false; $("crm").textContent = "CRM projelerini oku"; $("dur").disabled = true; hazirMi();
+  };
+  $("dur").onclick = () => { durdur = true; };
+  function bolgeOzeti() {
+    if (!crm || !crmBolge) return crm ? "\nBölge boş bırakıldı: tüm bölgelerin projeleri okundu." : "";
+    const B = crmBolge;
+    if (B.suzgec) return `\nBölge: CRM listesi "${B.suzgec.val}" süzgeciyle alındı, yalnız bu ${B.liste} projenin sayfası açıldı${B.tumSay ? ` (tüm aktif liste ${B.tumSay})` : ""}.`;
+    if (!crm.some(c => c.bolgeEtiket || c.bolge)) return "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılamadı. \"Önbelleği yenile\" işaretleyip CRM'i yeniden okuyun.";
+    const b = bolgeAyir(crm, B.an);
+    const dag = bolgeDagilimi(crm).slice(0, 6).map(([v, n]) => `${v}: ${n}`).join(" · ");
+    return `\nBölge "${B.an}": CRM süzgeci kurulamadı, tüm projeler okunup ayıklandı. ${b.ic.length} proje raporda, ${b.bos.length} projenin alanı boş (raporda sarı), ${B.disi} başka bölge projesi alınmadı.\nHizmet Kapsam Alanı değerleri: ${dag}`;
+  }
+  $("bolge").onchange = () => { try { localStorage.setItem(A_BOLGE, $("bolge").value.trim()); } catch (e) { /* */ } if (crm) durumYaz("Bölge değişti: yeni bölge için CRM projelerini yeniden okuyun."); };
+
+  $("katipdosya").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      durumYaz("Katip Excel'i okunuyor…");
+      const sayfalar = await excelOku(f);
+      // Ana sayfa: "Atama Durumu" (ya da sicil kolonu olan ilk sayfa). Ek sayfalar (Tamamlanmayan Sözleşmeler, Çalışan Sayısı Sıfıra Düşenler) ayrıca okunur.
+      const anahtar = /(sicil|sgk|detsis)/;
+      const s = sayfalar.find(x => /atama durumu/.test(norm(x.ad))) || sayfalar.find(x => !/(tamamlanmayan|sifir)/.test(norm(x.ad)) && x.aoa.some(r => (r || []).some(c => anahtar.test(norm(c))))) || sayfalar[0];
+      if (!s) throw new Error("Excel boş görünüyor");
+      const p = kolonPaneli($("katipkolon"), KATIP_ALANLAR, s.aoa, anahtar, A_KOLON + "katip");
+      katip = { aoa: s.aoa, renk: s.renk, panel: p, ad: f.name, sayfalar };
+      const ek = sayfalar.filter(x => x !== s && /(tamamlanmayan|sifir)/.test(norm(x.ad))).map(x => `"${x.ad}"`);
+      durumYaz(`Katip Excel'i: "${s.ad}" sayfası, ${s.aoa.length - p.bi - 1} satır.${ek.length ? " Ek sayfalar da okunacak: " + ek.join(", ") + "." : ""} Kolonları kontrol edin. T.C. kolonları okunmaz.`);
+    } catch (err) { durumYaz("Hata: " + err.message); katip = null; }
+    hazirMi();
+  };
+  // Rapor düğmeleri pasif kalıp sessiz durmaz: eksik adım söylenir (İlker, 11 Aralık canlı test).
+  const hazirMi = () => {
+    const h = !!(crm && katip); for (const k of ["rapor", "gruprapor"]) { $(k).disabled = false; $(k).style.opacity = h ? "1" : ".55"; }
+    kartOk(); return h;
+  };
+  const eksikAdim = () => okunuyor ? "CRM okuması sürüyor; bitince rapor alınır." : !crm ? "Önce 1. adımda \"CRM projelerini oku\"ya basın ve okumanın bitmesini bekleyin." : !katip ? "Önce 2. adımda Katip Excel'ini seçin." : "";
+  // Firma raporu (İlker, 11 Aralık): Fuzul her ayın 16'sı ve 30'u, Rossmann her ayın 20–25'i arasında alınır.
+  // Adlar firma başına saklanır; "Diğer" ile istenen ad yazılır. Sayfa adları da firma başına saklanır (Fuzul eski anahtarı korur).
+  const FIRMALAR = [
+    { k: "fuzul", ad: "Fuzul", adlar: "Fuzul, FZL", takvim: "her ayın 16'sı ve 30'u" },
+    { k: "rossmann", ad: "Rossmann", adlar: "Rossmann", takvim: "her ayın 20–25'i arası" },
+    { k: "polifarma", ad: "Polifarma", adlar: "Polifarma", takvim: "" },
+    { k: "aroma", ad: "Aroma İlaç", adlar: "Aroma İlaç, Aroma", takvim: "" },
+    { k: "diger", ad: "Diğer (adı yazın)", adlar: "", takvim: "" }];
+  const A_GRUP = "katipCrm_v1_grupAdlari", A_GRUPF = "katipCrm_v1_grupFirma";
+  const A_SAYFA = "katipCrm_v1_grupSayfaAdlari";
+  const sayfaAnahtar = () => $("grupfirma").value === "fuzul" ? A_SAYFA : A_SAYFA + "_" + $("grupfirma").value;
+  const adAnahtar = () => $("grupfirma").value === "fuzul" ? A_GRUP : A_GRUP + "_" + $("grupfirma").value;
+  $("grupfirma").innerHTML = FIRMALAR.map(f => `<option value="${f.k}">${esc(f.ad)}</option>`).join("");
+  const firmaSec = () => {
+    const f = FIRMALAR.find(x => x.k === $("grupfirma").value) || FIRMALAR[0];
+    $("grupad").value = localStorage.getItem(adAnahtar()) || f.adlar;
+    $("gruptakvim").textContent = f.takvim ? "Rapor: " + f.takvim : "";
+    $("gruprapor").textContent = (f.k === "diger" ? "Firma" : f.ad) + " raporunu indir";
+    sayfaBilgi();
+  };
+  const sayfaBilgi = () => { const m = jsonOku(sayfaAnahtar()) || {}; const n = Object.keys(m).length; $("grupornekbilgi").textContent = n ? `${n} şantiye adı kayıtlı (${[...new Set(Object.values(m))].join(", ")})` : "kayıt yok: CRM müşteri adı kullanılır"; };
+  try { $("grupfirma").value = localStorage.getItem(A_GRUPF) || "fuzul"; } catch (e) { /* */ }
+  $("grupfirma").onchange = () => { try { localStorage.setItem(A_GRUPF, $("grupfirma").value); } catch (e) { /* */ } firmaSec(); };
+  firmaSec();
+  $("grupornek").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const m = sayfaAdlariOku(await excelOku(f)); if (!Object.keys(m).length) throw new Error("Dosyada 26 haneli sicil bulunamadı"); jsonYaz(sayfaAnahtar(), m); sayfaBilgi(); }
+    catch (err) { durumYaz("Hata: " + err.message); }
+  };
+  const katipHazirla = () => {
+    const esl = katip.panel.oku();
+    if (esl.sicil < 0) throw new Error("Sicil kolonu seçilmedi");
+    const bi = katip.panel.bi;
+    const sozluk = katip.renk ? renkGostergesi(katip.aoa, katip.renk) : null;
+    const ks = katipKayitlari(katip.aoa.slice(bi + 1), esl, { basliklar: katip.aoa[bi], renk: katip.renk ? katip.renk.slice(bi + 1) : null, sozluk });
+    ks.ek = katipEkSayfalar(katip.sayfalar, ks);
+    return { esl, ks };
+  };
+  $("gruprapor").onclick = async () => {
+    if (eksikAdim()) { durumYaz(eksikAdim()); return; }
+    durumYaz("Firma raporu hazırlanıyor…");
+    try {
+      const adlar = $("grupad").value.split(",").map(x => x.trim()).filter(Boolean);
+      if (!adlar.length) throw new Error("Firma adı yazın");
+      localStorage.setItem(adAnahtar(), adlar.join(", "));
+      const { ks } = katipHazirla();
+      const r = grupRaporu(crm, ks, { adlar, kurallar, tarih: bugun, sayfaAdlari: jsonOku(sayfaAnahtar()) || {} });
+      if (r.sayfalar.length < 2) throw new Error("CRM'de bu adlarla eşleşen proje bulunamadı: " + adlar.join(", "));
+      const dosyaAd = norm(adlar[0]).toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+      await excelYaz(`${bugun} ${dosyaAd}_FIRMALAR_Katip_Guncel.xlsx`, r.sayfalar, r.vurgu);
+      durumYaz(`${adlar[0]} raporu indirildi: ${r.sayfalar.length - 1} şantiye. İşaretli satırların nedeni AÇIKLAMA kolonunda.`);
+      indirLinki();
+    } catch (e) { durumYaz("Hata: " + e.message); }
+  };
+
+  $("rapor").onclick = async () => {
+    if (eksikAdim()) { durumYaz(eksikAdim()); return; }
+    durumYaz("Rapor hazırlanıyor… (büyük dosyada birkaç saniye sürer)");
+    $("rapor").disabled = true;
+    await new Promise(r => setTimeout(r, 30));
+    try {
+      const { esl, ks } = katipHazirla();
+      const roleKolon = ks.satirlarModu || ["igu_kisi", "ih_kisi", "dsp_kisi"].some(k => esl[k] >= 0);
+      const uyarilar = [];
+      if (!roleKolon) uyarilar.push("Katip Excel'inde rol / personel kolonu eşlenemedi; atama karşılaştırması yapılamadı. Kolonları kontrol edin.");
+      if (esl.calisan < 0) uyarilar.push("Katip çalışan sayısı kolonu yok.");
+      if ($("kuraluyari").style.display === "block") uyarilar.push($("kuraluyari").textContent.replace(/\s+/g, " ").trim());
+      // Önce eski geçmişle karşılaştırılır, sonra bugünkü durum geçmişe eklenir.
+      localStorage.setItem(A_BIRIM, $("birim").value);
+      const bolgeAn = $("bolge").value.trim();
+      const sonuc = raporHazirla(crm, ks, { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn });
+      await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sonuc.sayfalar, sonuc.vurgu);
+      const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
+      if (!jsonYaz(A_GECMIS, yeniG)) uyarilar.push("Geçmiş kaydedilemedi");
+      $("gecmisbilgi").textContent = `${yeniG.gunler.length} gün kayıtlı`;
+      const n = sonuc.sayilar;
+      durumYaz(`Rapor indirildi.\n${n.eslesen} proje eşleşti; eşleşmeyen ${n.crmYalniz} CRM projesi ve ${n.katipYalniz} Katip sicili "Eşleşmedi" sayfasında.\nKatip'te ataması olmayan gerekli rol: ${n.n1} · Ataması düşmüş: ${n.n2} · Sonlanan sözleşme: ${n.n3} · Çalışan sayısı sıfır: ${n.n4}` +
+        `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP), kontrol et: ${n.atanacak.kontrol}` +
+        (n.bolge && n.bolge.alanVar ? `\nBölge "${bolgeAn}": ${n.bolge.ic} proje raporda` + (n.bolge.bos ? `, alanı boş ${n.bolge.bos} (sarı)` : "") + "." : n.bolge ? "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılmadı. Önbelleği yenileyip CRM'i yeniden okuyun." : "") +
+        (uyarilar.length ? "\n\nUyarı: " + uyarilar.join("\n") : ""));
+      indirLinki();
+    } catch (e) { durumYaz("Hata: " + e.message + "\nBu mesajı bana iletin."); }
+    $("rapor").disabled = false;
+  };
+
+  $("persdosya").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const sayfalar = await excelOku(f);
+      // Birden çok sayfa varsa (uzman / hekim / DSP ayrı) hepsi birleştirilir; sayfa adı rol ipucu olur.
+      pers = { sayfalar, ad: f.name };
+      const ilk = sayfalar[0];
+      const p = kolonPaneli($("perskolon"), PERSONEL_ALANLAR, ilk.aoa, /(ad soyad|personel)/, A_KOLON + "personel");
+      pers.panel = p; $("persrapor").disabled = false; kartOk();
+      durumYaz(`Personel Excel'i: ${sayfalar.length} sayfa okundu. Kolonları kontrol edin.`);
+    } catch (err) { durumYaz("Hata: " + err.message); }
+  };
+  $("persrapor").onclick = async () => {
+    try {
+      const esl0 = pers.panel.oku();
+      const kayit = Object.fromEntries(PERSONEL_ALANLAR.map(a => [a.k, esl0[a.k] >= 0 ? pers.panel.basliklar[esl0[a.k]] : ""]));
+      const tum = { sayfalar: [], vurgu: {} };
+      let kisi = 0, rolsuz = 0; const birlesik = [];
+      for (const s of pers.sayfalar) {
+        const bi = baslikSatiri(s.aoa, /(ad soyad|personel)/);
+        const esl = kolonEsle((s.aoa[bi] || []).map(x => x == null ? "" : String(x)), PERSONEL_ALANLAR, kayit);
+        const varsayilanRol = rolKodu(s.ad) || "";
+        birlesik.push({ aoa: s.aoa.slice(bi + 1), esl, varsayilanRol });
+      }
+      // Tüm sayfaların kişileri tek raporda.
+      const bas = [];
+      for (const b of birlesik) {
+        const r = personelRaporu(b.aoa, b.esl, { kurallar, varsayilanRol: b.varsayilanRol });
+        kisi += r.kisiSayisi; rolsuz += r.rolsuz; bas.push(r);
+      }
+      // Sayfaları birleştir (aynı adlı sayfaların satırları art arda).
+      for (const r of bas) for (const s of r.sayfalar) {
+        let h = tum.sayfalar.find(x => x.ad === s.ad);
+        const off = h ? h.satirlar.length - 1 : 0;
+        if (!h) { h = { ad: s.ad, satirlar: [s.satirlar[0]], bolumler: s.bolumler }; tum.sayfalar.push(h); }
+        if (s.ad === "İstatistik") { if (h.satirlar.length === 1) h.satirlar.push(...s.satirlar.slice(1)); else s.satirlar.slice(1).forEach((row, i) => { const t = h.satirlar[i + 1]; if (t) for (let j = 1; j < row.length; j++) t[j] = (t[j] || 0) + (row[j] || 0); }); continue; }
+        h.satirlar.push(...s.satirlar.slice(1));
+        for (const [rr, cc, rk] of (r.vurgu[s.ad] || [])) (tum.vurgu[s.ad] = tum.vurgu[s.ad] || []).push([rr + off, cc, rk]);
+      }
+      await excelYaz(`Personel_Kalan_Sure_${bugun}.xlsx`, tum.sayfalar, tum.vurgu);
+      durumYaz(`Personel raporu indirildi: ${kisi} kişi.` + (rolsuz ? ` ${rolsuz} kişinin rolü okunamadı ("Rolü okunamayan" satırı).` : ""));
+    } catch (e) { durumYaz("Hata: " + e.message); }
+  };
+
+  $("ayrapor").onclick = async () => {
+    try {
+      const g = jsonOku(A_GECMIS); if (!g || !g.gunler.length) throw new Error("Henüz kayıt yok: önce eşleştirme raporu alın");
+      const ay = $("ay").value || bugun.slice(0, 7);
+      await excelYaz(`Calisan_Sayisi_${ay}.xlsx`, [{ ad: "Çalışan Sayısı " + ay, satirlar: aylikSayfa(g, ay) }], {});
+      durumYaz("Ay raporu indirildi: " + ay);
+    } catch (e) { durumYaz("Hata: " + e.message); }
+  };
+
+  $("geri").onclick = () => git(null);
+  ["tarih1", "tarih2", "tarih3"].forEach(k => { $(k).textContent = bugun; });
+  ["bolge", "birim", "tum"].forEach(k => $(k).addEventListener("change", crmOzet));
+  git(null);
+  window.__katipCrm = { surum: SURUM, goster: () => { kutu.style.display = "flex"; }, _cekirdek: CEKIRDEK };
+  durumYaz("Hazır. Yapacağınız işi seçin.");
+})();
