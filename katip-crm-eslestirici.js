@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.14.2";
+  const SURUM = "0.14.3";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
