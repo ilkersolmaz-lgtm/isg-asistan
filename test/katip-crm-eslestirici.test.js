@@ -479,4 +479,42 @@ t("Bölge: CRM'de kısaltılmış alan adı \"Hiz Kapsama Alanı\" da okunur", (
   assert.strictEqual(C.crmKaydi({ pid: "2", alanlar: { "Hizmet Birleştirme": "X" } }).bolge, "");
 });
 
+// ---------- v0.15 deneme: sade rapor, bayi referans kanalı, "Planlanıyor" onaylı değil ----------
+if (!process.env.KATIP_ANA) {
+  t("durumSinifi: CRM'de Planlanıyor onaylı sayılmaz, boş anlamlı değerler durum değildir", () => {
+    assert.strictEqual(C.durumSinifi("Planlanıyor"), "planli");
+    assert.strictEqual(C.durumSinifi("Seçiniz"), "");
+    assert.strictEqual(C.durumSinifi("Yok"), "");
+    assert.strictEqual(C.durumSinifi("Tamamlandı"), "aktif");
+  });
+  const kb = C.katipKayitlari([[S(31), "BAYİ FİRMA", 6, "Tehlikeli", "", "", "", "", "", "", "", "", "", ""],
+    [S(32), "NORMAL FİRMA", 6, "Tehlikeli", "", "", "", "", "", "", "", "", "", ""],
+    [S(33), "DSP FİRMA", 12, "Çok Tehlikeli", "Uzman Bir", 300, "Onaylandı", "Hekim Bir", 100, "Onaylandı", "Dsp Bir", 50, "Onaylandı", ""]], esl);
+  const cb = [crmProje(131, S(31), { "Çalışan Sayısı": "6", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Bayi Referans Kanalı": "Örnek Bayi" }),
+    crmProje(132, S(32), { "Çalışan Sayısı": "6", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Bayi Referans Kanalı": "Seçiniz" }),
+    crmProje(133, S(33), { "Çalışan Sayısı": "12", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "Proje Türü": "OSGB", "Atanan Uzman": "Uzman Bir", "Atanan Doktor": "Hekim Bir", "Atanan Diğer Sağ. Per.": "Gerekli Değil" })].map(C.crmKaydi);
+  const rb = C.raporHazirla(cb, kb, { tarih: "2026-12-11" });
+  t("Bayi referans kanalı dolu proje Atanacaklar'a gelmez, Haftalık Kontrol'de listelenir", () => {
+    const at = JSON.stringify(rb.sayfalar.find(s => s.ad === "Atanacaklar").satirlar);
+    assert.ok(!at.includes("S131") && at.includes("S132"), "bayi projesi çıkmalı, 'Seçiniz' olan kalmalı");
+    const hk = rb.sayfalar.find(s => s.ad === "Haftalık Kontrol").satirlar;
+    assert.ok(hk.some(r => r[3] === "S131" && /Örnek Bayi/.test(r[6])));
+    assert.strictEqual(rb.sayilar.bayi.cikarilan, 1);
+  });
+  t("Sözleşme Durumu ve DSP: Katip'te onaylı, CRM'de adı yok → kırmızı uyuşmazlık", () => {
+    const sd = rb.sayfalar.find(s => s.ad === "Sözleşme Durumu").satirlar;
+    const i = sd.findIndex(r => r[9] === "DSP" && r[5] === "S133");
+    assert.ok(i > 0 && /^Uyuşmazlık: Katip'te DSP onaylı/.test(sd[i][11]));
+    assert.ok(rb.vurgu["Sözleşme Durumu"].some(([r, c, k]) => r === i && c === 11 && k === "kirmizi"));
+  });
+  t("Sade rapor: 9 sayfa, Özet başta, her renkli sayfada renk açıklaması, T.C. yok", () => {
+    const sd = C.sadelestir(rb);
+    assert.deepStrictEqual(sd.sayfalar.map(s => s.ad), ["Özet", "Atanacaklar", "Uyuşmazlıklar", "CRM Uyarıları", "Sözleşme Durumu", "Süre Kontrolü", "Haftalık Kontrol", "Tüm Atamalar", "Eşleşmedi"]);
+    for (const s of sd.sayfalar) if ((sd.vurgu[s.ad] || []).length) assert.ok(s.lejant && s.lejant.length, s.ad + " sayfasında renk açıklaması yok");
+    const ta = sd.sayfalar.find(s => s.ad === "Tüm Atamalar").satirlar;
+    assert.strictEqual(ta[0][0], "Rol"); assert.ok(ta.some(r => r[0] === "DSP"));
+    assert.ok(JSON.stringify(sd.sayfalar[0].satirlar).includes("Bayi referans kanalı"));
+  });
+}
+
 console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);
