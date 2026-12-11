@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.22-deneme";
+  const SURUM = "0.23-deneme";
   const SICIL_UZUNLUK = 26;
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
@@ -362,7 +362,15 @@
   }
   // Bayi referans kanalı (İlker, 11 Aralık): bu alanı dolu olan proje Atanacaklar listesine hiç gelmez.
   // Alan adı CRM'de "Bayi ..." ya da "Referans Kanalı" olabilir: adında "bayi" geçen alan doluysa, ya da referans kanalı değerinde "bayi" geçiyorsa bayi projesidir.
-  const BAYI_RE = /(bayi|referans kanal|referans kaynag)/;
+  const BAYI_RE = /(bayi|referans kanal|referans kaynag|satis kanal)/;
+  // "Bayi referans kanalı" kolonu (İlker, 11 Aralık 21:29): alanın değeri olduğu gibi yazılır, bayi olsun olmasın.
+  function kanalMetni(c) {
+    if (!c) return "";
+    const v = String(c.kanal || "").trim();
+    if (v && !BOS_DEGER.test(norm(v))) return v;
+    if (c.kanalEtiket) return "Boş";
+    return c.bayiOkundu ? "" : "Okunmadı";
+  }
   const BOS_DEGER = /^(-+|yok|hayir|bos|secin(iz)?|secilmedi|0)$/;
   function bayiBilgisi(alanlar) {
     const bulunan = Object.entries(alanlar || {}).filter(([e]) => BAYI_RE.test(norm(e)));
@@ -397,7 +405,11 @@
       // DSP alanı yalnız içinde bir isim (ya da "Planlanıyor") yazıyorsa DSP beklenir. Alan neredeyse her projede boş duruyor;
       // boş alan DSP gereği sayılınca Atama Süzgeci her projeye "DSP atanacak" diyordu (İlker, 11 Aralık). "Gerekli Değil" de beklenmez.
       dspAcik: !!etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/) && !/(gerekli degil|kapsam disi)/.test(norm(dspHam)) && !BOS_DEGER.test(norm(dspHam)) && !!norm(dspHam),
-      bayi: bayiBilgisi(A), bayiOkundu: !!p.bk,
+      // bk 2: 0.23'ten beri bayi/kanal alanı sayfanın tamamında da aranır, adres ve il okunur; eski kayıt bir kez yeniden okunur.
+      bayi: bayiBilgisi(A), bayiOkundu: (p.bk || 0) >= 2,
+      kanal: d(BAYI_RE), kanalEtiket: etiket(BAYI_RE),
+      // CRM'deki adres ve il: Katip listesinde sicili olmayan Atanacaklar satırında ünvan ve adres boş kalmasın diye (İlker, 11 Aralık).
+      adres: d(/adres/, /(e ?posta|mail|web|fatura)/), il: d(/^(il|sehir|proje ili|isyeri ili)$/),
       sureEtiket: sureEt, dspEtiket: etiket(/(atanan (dsp|diger sag)|^dsp\b|^diger sag(lik)? per(sonel(i)?)?$)/, /(sure|dakika|\bdk\b|gorev durum)/)
     };
   }
@@ -647,7 +659,7 @@
 
   // ---------- rapor sayfaları ----------
   const M1_BASLIK = ["CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "CRM çalışan sayısı",
-    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre", "Katip sözleşme başlangıcı", "CRM son okuma"];
+    "Katip çalışan sayısı", "Katip'te atanan kişi", "CRM'de atanan kişi", "Katip'teki süre", "CRM'deki süre", "Katip sözleşme başlangıcı", "Bayi referans kanalı", "CRM son okuma"];
 
   function raporHazirla(crmList, katipSonuc, opts) {
     const o = opts || {};
@@ -685,7 +697,7 @@
         const kk = rolKisi(k, r), ck = c.kisi[r], ks = rolSure(k, r), cs = c.sure[r];
         rows.push([c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil, c.calisan, k.calisan,
           // Süreler dakika olarak yazılır (İlker, 11 Aralık): CRM'deki saat 60 ile çarpılır.
-          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs, rolBaslangic(k, r), okumaZamani(c.sonOkuma)]);
+          kk || (ger[r] ? "ATAMA YOK" : ""), ck || (ger[r] ? "CRM'de isim yok" : ""), ks, birim ? crmDk(cs) : cs, rolBaslangic(k, r), kanalMetni(c), okumaZamani(c.sonOkuma)]);
         const i = rows.length - 1;
         if (c.calisan != null && k.calisan != null && c.calisan !== k.calisan) { isaret(ad, i, 5); isaret(ad, i, 6); }
         if (!kk && ger[r]) isaret(ad, i, 7, "kirmizi");
@@ -962,7 +974,7 @@
     const hb = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.hamBaslik : ["Hizmet Alan İşyeri Unvanı", "Hizmet Alan İşyeri SGK/DETSİS No", "Çalışan Sayısı", "Tehlike Sınıfı"];
     const hIdx = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.hamIdx : { igu: -1, ih: -1, dsp: -1 };
     const hSicil = katipSonuc.hamBaslik && katipSonuc.hamBaslik.length ? katipSonuc.sicilHam : 1;
-    const EK = ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Hizmet kapsam alanı", "Açıklama"];
+    const EK = ["Atanacak rol", "Ne zamandan beri boş", "CRM müşteri adı", "Proje sipariş no", "CRM Proje Türü", "Hizmet kapsam alanı", "Bayi referans kanalı", "Açıklama"];
     const at = [["Sonuç", ...hb, ...EK]];
     const atS = [];
     const kMapA = new Map(katipList.map(k => [k.sicil, k]));
@@ -972,6 +984,12 @@
       if (!katipSonuc.hamBaslik || !katipSonuc.hamBaslik.length) { r[0] = k ? k.firma : ""; r[2] = k && k.calisan != null ? k.calisan : ""; r[3] = k ? TEHLIKE_AD[k.tehlike] : ""; }
       else if (k) { const iF = hb.findIndex(h => /unvan/.test(norm(h))); if (iF >= 0) r[iF] = k.firma; }
       if (hSicil >= 0) r[hSicil] = k ? (k.sicilHam || k.sicil) : (c ? c.sicilHam : "");
+      // Sicil Katip listesinde yoksa ünvan, adres ve il CRM'den yazılır (İlker, 11 Aralık: "yalnız sicil numarası var").
+      if (!k && c) {
+        const yaz = (re, v) => { const i = hb.findIndex(h => re.test(norm(h))); if (i >= 0 && v && !r[i]) r[i] = v; };
+        if (!katipSonuc.hamBaslik || !katipSonuc.hamBaslik.length) { if (!r[0]) r[0] = c.musteri; }
+        else { yaz(/unvan/, c.musteri); yaz(/adres/, c.adres); yaz(/\bili$/, c.il); }
+      }
       return r;
     };
     const bosSure = (k, r) => {
@@ -988,7 +1006,7 @@
     const atSay = { firma: 0, igu: 0, ih: 0, dsp: 0, kontrol: 0, bolgeBos: 0 };
     const ekle = (sira, sonuc, k, c, roller, ne, aciklama) => {
       const satir = katipSatir(k, c);
-      atS.push({ sira, sicil: k ? k.sicil : c ? c.sicil : "", roller, bolgeBos: !!(bolge && c && bolgeDurumu(c, o.bolge) === "bos"), satir: [sonuc, ...satir, roller.map(r => ROL_AD[r]).join(" + "), ne, c ? c.musteri : "", c ? c.projeNo : "", c ? (c.projeTuru || c.atamaTuru) : "", c ? (c.bolge || (bolge ? "Boş: CRM'de doldurun" : "")) : "", aciklama] });
+      atS.push({ sira, sicil: k ? k.sicil : c ? c.sicil : "", roller, bolgeBos: !!(bolge && c && bolgeDurumu(c, o.bolge) === "bos"), satir: [sonuc, ...satir, roller.map(r => ROL_AD[r]).join(" + "), ne, c ? c.musteri : "", c ? c.projeNo : "", c ? (c.projeTuru || c.atamaTuru) : "", c ? (c.bolge || (bolge ? "Boş: CRM'de doldurun" : "")) : "", kanalMetni(c), aciklama] });
     };
     const crmGoruldu = new Set();
     for (const c of crmList) {
@@ -1011,7 +1029,8 @@
         const roller = ROLLER.filter(r => ger[r]);
         const oneri = sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje);
         ekle(2, "Atanacak", null, c, roller, "Bilinmiyor: sicil Katip listesinde hiç yok",
-          "Bu sicil Katip'in Atama Durumu listesinde yok: atama hiç yapılmamış ya da CRM sicili hatalı. Önce sicili kontrol edin" + (oneri ? ". Öneri: " + oneri : ""));
+          "Bu sicil Katip'in Atama Durumu listesinde yok: atama hiç yapılmamış ya da CRM sicili hatalı. Önce sicili kontrol edin" + (oneri ? ". Öneri: " + oneri : "") +
+          ". Ünvan" + (c.adres ? " ve adres" : "") + " CRM'den yazıldı" + (c.adres ? "" : "; CRM proje sayfasında adres alanı okunamadı") + ".");
         continue;
       }
       let eksik = ROLLER.filter(r => ger[r] && !rolVar(k, r));
@@ -1035,7 +1054,7 @@
         isaret("Atanacaklar", i, 0, "kirmizi");
         for (const r of x.roller) if (hIdx[r] >= 0) isaret("Atanacaklar", i, hIdx[r] + 1, "kirmizi");
       } else { atSay.kontrol++; isaret("Atanacaklar", i, 0); }
-      if (x.bolgeBos) { atSay.bolgeBos++; isaret("Atanacaklar", i, 1 + hb.length + EK.length - 2); }
+      if (x.bolgeBos) { atSay.bolgeBos++; isaret("Atanacaklar", i, 1 + hb.length + EK.indexOf("Hizmet kapsam alanı")); }
     }
     if (at.length === 1) at.push(["Atanacak rol yok", ...hb.map(() => ""), ...EK.map(() => "")]);
     const atanacakSayfa = { ad: "Atanacaklar", satirlar: at };
@@ -1199,7 +1218,7 @@
     sayfalar.unshift({ ad: "Özet", satirlar: oz, ozet: true });
 
     return { sayfalar, vurgu, E, sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length,
-      bayi: { cikarilan: bayiDisi.length, projeler: crmList.filter(bayiMi).length, etiketler: bayiEtiketler, okunmamis: crmList.filter(c => !c.bayiOkundu).length },
+      bayi: { cikarilan: bayiDisi.length, projeler: crmList.filter(bayiMi).length, etiketler: bayiEtiketler, okunmamis: crmList.filter(c => !c.bayiOkundu).length, crmEtiketler: (o.crmEtiketler || []).filter(e => !TC.test(norm(e))) },
       cuSay: cuS.length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay, asagiCek: cekSay, coklu: cokluSay, katipKaynak: katipSonuc.kaynak || "otomasyon",
       bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
   }
@@ -1360,7 +1379,8 @@
     const n = sonuc.sayilar || {}, a = n.atanacak || {}, by = n.bayi || {};
     const bayiMetin = by.etiketler && by.etiketler.length
       ? `${by.cikarilan || 0} proje bayi referans kanalı dolu olduğu için Atanacaklar'a alınmadı (CRM alanı: ${by.etiketler.join(", ")}). Liste: Haftalık Kontrol, "Bayi projesi" satırları.`
-      : "CRM'de bayi / referans kanalı alanı bulunamadı" + (by.okunmamis ? ` (${by.okunmamis} projede bu alan henüz okunmadı; bir sonraki okumalarda gelir)` : "") + ".";
+      : "CRM'de bayi / referans kanalı alanı bulunamadı" + (by.okunmamis ? ` (${by.okunmamis} projede bu alan henüz okunmadı; bir sonraki okumalarda gelir)` : "") + "." +
+        (by.crmEtiketler && by.crmEtiketler.length ? " Okunan proje sayfalarında adında bayi, referans ya da satış kanalı geçen alan yok; alan müşteri kartında ya da başka adla olabilir. Proje sayfasındaki alan adları Özet'in sonunda." : "");
     const oz = [
       ["Katip–CRM Eşleştirme Raporu", ""],
       ...bul(/^Rapor tarihi/), ...bul(/^Bölge \(/),
@@ -1386,7 +1406,10 @@
       ["", ""],
       ["NOTLAR", ""],
       ["Renkler", "Her sayfanın üstünde o sayfadaki renklerin anlamı yazar. Koyu mavi satır kolon başlıklarıdır, oklarla süzülür."],
-      ...bul(/^(CRM görev saati birimi|DSP süresi|Süre kuralları|Bölge notu|Not|Uyarı)$/)
+      ...bul(/^(CRM görev saati birimi|DSP süresi|Süre kuralları|Bölge notu|Not|Uyarı)$/),
+      // Bayi alanı bulunamadıysa proje sayfasında okunan alan adları yazılır: alanın CRM'deki adı buradan seçilir (değer yazılmaz).
+      ...(!(by.etiketler && by.etiketler.length) && by.crmEtiketler && by.crmEtiketler.length
+        ? [["CRM proje sayfasındaki alan adları", by.crmEtiketler.slice(0, 150).join(", ")]] : [])
     ];
     sayfalar.unshift({ ad: "Özet", satirlar: oz, ozet: true });
     for (const s of sayfalar) { const r = SAYFA_REHBER[s.ad]; if (r) Object.assign(s, { sekmeRenk: r.renk, aciklama: s.ozet ? "" : r.aciklama, lejant: r.lejant || null }); }
@@ -1821,6 +1844,15 @@
     }));
     return out;
   };
+  // CRM proje sayfasında görülen alan adları (değerleri değil): bayi alanının CRM'deki adı bulunamazsa Özet'te listelenir.
+  const A_ETIKET = "katipCrm_v1_crmEtiketler";
+  const crmEtiketler = new Set((() => { try { return JSON.parse(localStorage.getItem(A_ETIKET)) || []; } catch (e) { return []; } })());
+  function crmEtiketTopla(liste) {
+    const yeni = liste.filter(e => e && e.length <= 80 && !TC.test(norm(e)) && !crmEtiketler.has(e));
+    if (!yeni.length || crmEtiketler.size >= 400) return;
+    yeni.forEach(e => crmEtiketler.add(e));
+    try { localStorage.setItem(A_ETIKET, JSON.stringify([...crmEtiketler])); } catch (e) {}
+  }
   async function projeOku(pid) {
     const d = html(await al("/selectjob.php?aid=" + pid));
     const alanlar = {}; let bolgeAlan = null; const kalib = [];
@@ -1845,11 +1877,23 @@
       const sira = [...bolgeAlan.numaralar.filter(x => kalib.includes(x.k)), ...bolgeAlan.numaralar.filter(x => !kalib.includes(x.k))];
       bolgeAlan = { etiket: bolgeAlan.etiket, deger: bolgeAlan.deger, adaylar: [...new Set(sira.map(x => x.n))], kalib: kalib.length ? [...new Set(kalib)] : null };
     }
+    // Bayi / referans / satış kanalı alanı proje alanları arasında yoksa sayfanın geri kalanında da aranır (İlker, 11 Aralık:
+    // 0.22'de 406 projede alan bulunamadı). Kısa bir etiketin hemen yanındaki öğe değer sayılır.
+    if (!Object.keys(alanlar).some(e => BAYI_RE.test(norm(e)))) {
+      d.querySelectorAll("td,th,label,span,b,strong,div,dt").forEach(el => {
+        if (el.children.length > 1) return;
+        const t = el.textContent.replace(/\s+/g, " ").trim().replace(/:$/, "");
+        if (!t || t.length > 60 || !BAYI_RE.test(norm(t)) || t in alanlar) return;
+        const v = el.nextElementSibling || (el.parentElement && el.parentElement.nextElementSibling);
+        alanlar[t] = v ? v.textContent.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+      });
+    }
+    crmEtiketTopla(Object.keys(alanlar));
     // Yalnız gereken alanlar saklanır.
-    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme|hiz(met)? kapsam|bayi|referans)/.test(norm(e)) && !TC.test(norm(e))));
+    const gerekli = Object.fromEntries(Object.entries(alanlar).filter(([e]) => /(sicil|calisan sayisi|tehlike|atama turu|proje turu|atanan|dsp|diger sag|sure|dakika|\bdk\b|birlestirme|hiz(met)? kapsam|bayi|referans|kanal|adres|^il$|^sehir$|proje ili|isyeri ili)/.test(norm(e)) && !TC.test(norm(e))));
     const metin = (d.body ? d.body.textContent : "").replace(/\s+/g, " ");
     const m = metin.match(/gönder\s+(.*?)\s+(S\d+)\s+Müşteri\s+(.*?)\s+İlgili/);
-    return { pid, proje: m ? m[1] : "", projeNo: m ? m[2] : "S" + pid, musteri: m ? m[3] : "", alanlar: gerekli, bolgeAlan, bk: 1 };
+    return { pid, proje: m ? m[1] : "", projeNo: m ? m[2] : "S" + pid, musteri: m ? m[3] : "", alanlar: gerekli, bolgeAlan, bk: 2 };
   }
 
   // Bölge süzgeci (İlker, 11 Aralık): CRM proje listesi yalnız Hizmet Kapsam Alanı bu bölge olan projelerle alınır,
@@ -2548,7 +2592,7 @@
       // Önce eski geçmişle karşılaştırılır, sonra bugünkü durum geçmişe eklenir.
       localStorage.setItem(A_BIRIM, $("birim").value);
       const bolgeAn = $("bolge").value.trim();
-      const secenek = { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn, hizmet: katip.hz || null };
+      const secenek = { kurallar, tarih: bugun, gecmis: jsonOku(A_GECMIS), uyarilar, crmSureBirim: $("birim").value, bolge: bolgeAn, hizmet: katip.hz || null, crmEtiketler: [...crmEtiketler] };
       let sonuc = raporHazirla(crm, ks, secenek);
       // Uyuşmazlık çıkan ve bugün okunmamış CRM projeleri raporlanmadan önce CRM'den taze okunur, rapor yeniden hazırlanır (İlker, 11 Aralık).
       const taze = await uyusmazlariTazele(sonuc);
