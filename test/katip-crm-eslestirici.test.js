@@ -1,0 +1,204 @@
+// Katip–CRM Eşleştirici çekirdek testleri. Tüm veriler uydurma test verisidir (gerçek firma / sicil / kişi yok).
+// Çalıştırma: node test/katip-crm-eslestirici.test.js
+"use strict";
+const assert = require("assert");
+const C = require("../katip-crm-eslestirici.js");
+
+let gecen = 0;
+const t = (ad, f) => { try { f(); gecen++; console.log("✓ " + ad); } catch (e) { console.error("✗ " + ad + "\n  " + e.message); process.exitCode = 1; } };
+
+// 26 haneli uydurma siciller
+const S = n => "2" + "1234" + "01" + "34" + "01" + String(1000000 + n).slice(-7) + "034" + "12" + "000";
+assert.strictEqual(S(1).length, 26);
+
+t("sicilOku: ayraçlar atılır, tam numara korunur", () => {
+  const s = S(1), aralikli = s.slice(0, 1) + " " + s.slice(1, 5) + "." + s.slice(5, 10) + "-" + s.slice(10);
+  assert.strictEqual(C.sicilOku(aralikli).sicil, s);
+  assert.strictEqual(C.sicilOku(aralikli).sorun, "");
+});
+t("sicilOku: sayı olarak saklanmış ve eksik haneli sicil işaretlenir", () => {
+  assert.match(C.sicilOku(2.1234e25).sorun, /sayı/);
+  assert.match(C.sicilOku(S(1).slice(0, 24)).sorun, /24 haneli/);
+  assert.match(C.sicilOku("").sorun, /boş/);
+});
+
+const katipBaslik = ["SGK Sicil No", "İşyeri Unvanı", "Çalışan Sayısı", "Tehlike Sınıfı", "İGU Adı Soyadı", "İGU Süre (dk)", "İGU Sözleşme Durumu",
+  "İşyeri Hekimi Adı Soyadı", "İH Süre (dk)", "İH Sözleşme Durumu", "DSP Adı Soyadı", "DSP Süre (dk)", "DSP Sözleşme Durumu", "İşveren T.C. Kimlik No"];
+
+t("kolonEsle: rol kolonları ve genel kolonlar doğru eşlenir, T.C. kolonu eşlenmez", () => {
+  const e = C.kolonEsle(katipBaslik, C.KATIP_ALANLAR);
+  assert.strictEqual(e.sicil, 0); assert.strictEqual(e.firma, 1); assert.strictEqual(e.calisan, 2); assert.strictEqual(e.tehlike, 3);
+  assert.strictEqual(e.igu_kisi, 4); assert.strictEqual(e.igu_sure, 5); assert.strictEqual(e.igu_durum, 6);
+  assert.strictEqual(e.ih_kisi, 7); assert.strictEqual(e.ih_sure, 8); assert.strictEqual(e.ih_durum, 9);
+  assert.strictEqual(e.dsp_kisi, 10); assert.strictEqual(e.dsp_sure, 11); assert.strictEqual(e.dsp_durum, 12);
+  assert.ok(!Object.values(e).includes(13), "T.C. kolonu hiçbir alana eşlenmemeli");
+});
+
+t("kolonEsle: satır başına bir sözleşme olan düzen", () => {
+  const b = ["Sicil No", "Firma Adı", "Çalışan", "Sözleşme Tipi", "Personel Adı Soyadı", "Süre", "Durum"];
+  const e = C.kolonEsle(b, C.KATIP_ALANLAR);
+  assert.deepStrictEqual([e.sicil, e.firma, e.calisan, e.rol, e.kisi, e.sure, e.durum], [0, 1, 2, 3, 4, 5, 6]);
+});
+
+// Uydurma Katip Excel'i (başlık üstünde başlık satırı olan)
+const katipAoa = [
+  ["Hizmet Alan İşyerleri İSG Sözleşme Durumu"],
+  katipBaslik,
+  [S(1), "ALFA ÖRNEK İNŞAAT", 53, "Çok Tehlikeli", "Uzman Bir", 2120, "Onaylandı", "Hekim Bir", 795, "Onaylandı", "Dsp Bir", 530, "Onaylandı", "11111111111"],
+  [S(2), "BETA DENEME LTD", 20, "Tehlikeli", "Uzman İki", 300, "Onaylandı", "", "", "", "", "", "", ""],
+  [S(3), "GAMA TEST AŞ", 0, "Az Tehlikeli", "", "", "", "Hekim Bir", 50, "Süresinde onaylanmadığı için sonlandı", "", "", "", ""],
+  [S(4), "DELTA TAŞERON", 15, "Tehlikeli", "Uzman Bir", 900, "Onaylandı", "Hekim İki", 225, "Onaylandı", "", "", "", ""],
+  [S(9), "KATİPTE OLAN FİRMA", 5, "Az Tehlikeli", "Uzman Üç", 50, "Onaylandı", "", "", "", "", "", "", ""]
+];
+
+const crmProje = (pid, sicil, alanlar) => ({ pid, projeNo: "S" + pid, proje: "Proje " + pid, musteri: "Müşteri " + pid,
+  alanlar: Object.assign({ "Proje SGK Sicil No": sicil, "SGK Sicil No Türü": "İşyeri" }, alanlar) });
+const crmHam = [
+  crmProje(101, S(1), { "Çalışan Sayısı": "3", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman Bir", "Atanan Doktor": "Hekim Bir" }),
+  crmProje(102, S(2), { "Çalışan Sayısı": "20", "Proje Tehlike Sınıfı": "Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman İki", "Atanan Doktor": "Hekim Bir" }),
+  crmProje(103, S(3), { "Çalışan Sayısı": "0", "Proje Tehlike Sınıfı": "Az Tehlikeli", "Proje Türü": "OSGB", "Atanan Uzman": "Kapsam Dışı", "Atanan Doktor": "Hekim Bir" }),
+  // Çok tehlikeli projenin taşeronu: Katip'te Tehlikeli
+  crmProje(104, S(4), { "Çalışan Sayısı": "15", "Proje Tehlike Sınıfı": "Çok Tehlikeli", "OSGB Atama Türü": "İGU + İşyeri Hekimi", "Atanan Uzman": "Uzman Bir", "Atanan Doktor": "Hekim İki" }),
+  // NACE değişmiş gibi: yalnız 3. hanesi farklı
+  crmProje(105, "2" + "9" + S(5).slice(2), { "Çalışan Sayısı": "8", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "İş Güvenliği Uzmanı", "Atanan Uzman": "Uzman İki" }),
+  crmProje(106, S(6).slice(0, 23), { "Çalışan Sayısı": "4", "Proje Türü": "OSGB" })
+];
+// S(5) Katip'te var ama CRM'deki sicil farklı
+katipAoa.push([S(5), "EPSİLON NACE DEĞİŞEN", 8, "Tehlikeli", "Uzman İki", 160, "Onaylandı", "", "", "", "", "", "", ""]);
+
+const esl = C.kolonEsle(katipAoa[1], C.KATIP_ALANLAR);
+const katip = C.katipKayitlari(katipAoa.slice(2), esl);
+const crm = crmHam.map(C.crmKaydi);
+
+t("baslikSatiri: başlık satırı bulunur", () => assert.strictEqual(C.baslikSatiri(katipAoa, /sicil/), 1));
+t("katipKayitlari: sonlanan sözleşme aktif atama sayılmaz", () => {
+  const g = katip.kayitlar.find(k => k.sicil === S(3));
+  assert.strictEqual(g.roller.ih.length, 0);
+  assert.strictEqual(g.sonlanan.length, 1);
+  assert.strictEqual(g.calisan, 0);
+});
+t("katipKayitlari: T.C. kolonu kayıtta yok", () => {
+  assert.ok(!JSON.stringify(katip).includes("11111111111"));
+});
+t("crmKaydi: alanlar okunur, Kapsam Dışı isim sayılmaz", () => {
+  const c = crm.find(x => x.pid === 103);
+  assert.strictEqual(c.kisi.igu, ""); assert.strictEqual(c.sicil, S(3)); assert.strictEqual(c.calisan, 0);
+});
+t("gerekliRoller: OSGB + çok tehlikeli + 10 ve üzeri çalışan = DSP gerekli", () => {
+  const r = C.gerekliRoller(crm[0], 53);
+  assert.deepStrictEqual([r.igu, r.ih, r.dsp], [true, true, true]);
+  const r2 = C.gerekliRoller(crm[0], 9);
+  assert.strictEqual(r2.dsp, false);
+  const r3 = C.gerekliRoller(crm.find(x => x.pid === 105), 8);
+  assert.deepStrictEqual([r3.igu, r3.ih], [true, false]);
+});
+
+const rapor = C.raporHazirla(crm, katip, { tarih: "2026-12-11" });
+const sayfa = ad => rapor.sayfalar.find(s => s.ad === ad).satirlar;
+
+t("eşleştirme: tam sicil tutanlar eşleşir, tutmayanlar Eşleşmedi'ye düşer", () => {
+  assert.strictEqual(rapor.sayilar.eslesen, 4);
+  assert.strictEqual(rapor.sayilar.crmYalniz, 2);
+  assert.strictEqual(rapor.sayilar.katipYalniz, 2); // S(9) ve S(5)
+});
+t("Uzman sayfası: kolonlar İlker'in sırasıyla, çalışan farkı sarı", () => {
+  const u = sayfa("Uzman");
+  assert.strictEqual(u[0][0], "CRM müşteri adı"); assert.strictEqual(u[0][1], "İSG Katip müşteri adı"); assert.match(u[0][6], /11\.12\.2026/);
+  const satir = u.findIndex(r => r[4] === S(1));
+  assert.deepStrictEqual(u[satir].slice(5, 7), [3, 53]);
+  assert.ok(rapor.vurgu.Uzman.some(([r, c]) => r === satir && c === 5));
+});
+t("Hekim sayfası: gerekli ama Katip'te ataması yok = ATAMA YOK", () => {
+  const h = sayfa("Hekim");
+  const satir = h.find(r => r[4] === S(2));
+  assert.strictEqual(satir[7], "ATAMA YOK");
+});
+t("DSP sayfası: yalnız DSP gereken / atanan projeler", () => {
+  const d = sayfa("DSP");
+  // S(1): çok tehlikeli, 53 çalışan. S(4): CRM'de çok tehlikeli projenin taşeronu, 15 çalışan, Katip'te DSP yok.
+  assert.strictEqual(d.length, 3); assert.strictEqual(d[1][4], S(1));
+  assert.strictEqual(d.find(r => r[4] === S(4))[7], "ATAMA YOK");
+});
+t("Eşleşmedi: NACE benzeri fark öneri olarak gösterilir, eşleştirilmez", () => {
+  const e = sayfa("Eşleşmedi");
+  const satir = e.find(r => r[3] === "S105");
+  assert.match(satir[7], /yalnız 2\. hanesi farklı/);
+  assert.ok(!/ALFA|BETA/.test(satir[7]), "adı benzemeyen yakın sicil önerilmemeli");
+  assert.ok(e.some(r => r[3] === "S106" && /23 haneli/.test(r[6])));
+});
+t("Haftalık kontrol: 4 bölüm var ve içerik doğru", () => {
+  const h = sayfa("Haftalık Kontrol");
+  const metin = JSON.stringify(h);
+  assert.ok(metin.includes("1. CRM'de var") && metin.includes("2. Ataması düşmüş") && metin.includes("3. Zamanında") && metin.includes("4. Çalışan sayısı sıfır"));
+  assert.ok(h.some(r => r[4] === S(2) && r[5] === "Hekim"));
+  assert.ok(h.some(r => r[4] === S(3) && /sonlandı/.test(r[6])));
+  assert.ok(metin.includes("İlk çalışma"));
+});
+t("Süre kontrolü: çok tehlikeli projenin taşeronu aşağı çekilmez, yetersiz süre kırmızı", () => {
+  const s = sayfa("Süre Kontrolü");
+  const tas = s.find(r => r[4] === S(4) && r[5] === "Uzman");
+  // CRM'de çok tehlikeli: 15 × 40 = 600 dk; Katip'te 900 dk ve sınıfı Tehlikeli → fazla ama aşağı çekilmez
+  assert.strictEqual(tas[0], "Fazla ama aşağı çekilmez"); assert.strictEqual(tas[9], 600);
+  const yetersiz = s.findIndex(r => /^Yetersiz/.test(r[0]));
+  assert.ok(rapor.vurgu["Süre Kontrolü"].some(([r, c, renk]) => r === yetersiz && renk === "kirmizi"));
+});
+t("Süre kontrolü: hesaplar", () => {
+  const s = sayfa("Süre Kontrolü");
+  const u1 = s.find(r => r[4] === S(1) && r[5] === "Uzman"); // 53 × 40 = 2120 → uygun
+  assert.strictEqual(u1[9], 2120); assert.strictEqual(u1[0], "Uygun");
+  const u2 = s.find(r => r[4] === S(2) && r[5] === "Uzman"); // 20 × 20 = 400, Katip 300 → yetersiz
+  assert.strictEqual(u2[0], "Yetersiz: yukarı güncellenecek"); assert.strictEqual(u2[11], -100);
+});
+t("Atama süzgeci: Atanacak ve listeden çıkar satırları", () => {
+  const a = sayfa("Atama Süzgeci");
+  assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(2) && r[5] === "Hekim"));
+  assert.ok(a.some(r => /Listeden çıkar/.test(r[0]) && r[4] === S(9)));
+});
+t("Geçmiş: ataması düşen ve sıfır tarihi bir sonraki çalışmada bulunur", () => {
+  let g = C.gecmisGuncelle(null, katip.kayitlar, "2026-11-01");
+  // Bir ay sonra: S(2)'nin uzmanı düşmüş, S(9) listeden çıkmış
+  const yeni = JSON.parse(JSON.stringify(katipAoa));
+  yeni[3][4] = ""; yeni[3][5] = ""; yeni[3][6] = "";
+  const k2 = C.katipKayitlari(yeni.slice(2).filter(r => r[0] !== S(9)), esl);
+  const r2 = C.raporHazirla(crm, k2, { tarih: "2026-12-11", gecmis: g });
+  const h = r2.sayfalar.find(s => s.ad === "Haftalık Kontrol").satirlar;
+  assert.ok(h.some(r => r[4] === S(2) && r[5] === "Uzman" && /vardı/.test(r[6])));
+  assert.ok(h.some(r => r[4] === S(9) && /hiç yok/.test(r[6])));
+  assert.ok(h.some(r => r[4] === S(3) && /30–60 gün/.test(r[6])));
+  g = C.gecmisGuncelle(g, k2.kayitlar, "2026-12-11");
+  assert.strictEqual(g.s[S(9)].r.slice(-1)[0][1], "YOK");
+});
+t("Aylık sayfa: yalnız çalışılan günler dolu, ortalama ve son gün", () => {
+  let g = C.gecmisGuncelle(null, katip.kayitlar, "2026-12-01");
+  const k2 = JSON.parse(JSON.stringify(katip.kayitlar)); k2.find(k => k.sicil === S(1)).calisan = 57;
+  g = C.gecmisGuncelle(g, k2, "2026-12-03");
+  const a = C.aylikSayfa(g, "2026-12");
+  const satir = a.find(r => r[0] === S(1));
+  assert.strictEqual(satir[2], 53); assert.strictEqual(satir[3], null); assert.strictEqual(satir[4], 57);
+  assert.strictEqual(satir[satir.length - 2], 55); assert.strictEqual(satir[satir.length - 1], 57);
+});
+
+t("Personel raporu: sınıf grupları, hekim tam zamanlı ayrımı, formül kontrolü, vize kırmızı, T.C. yalnız çıktıda", () => {
+  const b = ["Ad Soyad", "T.C. Kimlik No", "Görev", "Sınıf", "Toplam", "Devam Eden", "İSG Profesyoneli Onayında Bekleyen", "İşveren Onayında Bekleyen", "Bloke", "Kalan", "Önerilen Atanabilir", "Vize Geçerlilik", "Çok Tehlikeli", "Tehlikeli", "Az Tehlikeli"];
+  const e = C.kolonEsle(b, C.PERSONEL_ALANLAR);
+  assert.strictEqual(e.tc, 1); assert.strictEqual(e.isgBek, 6); assert.strictEqual(e.isvBek, 7); assert.strictEqual(e.onerilen, 10);
+  const veri = [
+    ["Uzman Bir", "22222222222", "İş Güvenliği Uzmanı", "A", 11700, 9000, 100, 60, 0, 1990, 1830, "20.12.2026", 3000, 4000, 2000],
+    ["Uzman İki", "33333333333", "İş Güvenliği Uzmanı", "C", 11700, 5000, 0, 0, 0, 6700, 6700, "01.06.2027", 0, 1000, 4000],
+    ["Hekim Bir", "44444444444", "İşyeri Hekimi", "", 11700, 8000, 0, 0, 0, 3700, 3700, "", 0, 0, 0],
+    ["Hekim İki", "55555555555", "İşyeri Hekimi", "", 4000, 1000, 0, 0, 0, 3000, 2900, "", 0, 0, 0]
+  ];
+  const r = C.personelRaporu(veri, e, { bugun: "2026-12-11" });
+  const uz = r.sayfalar.find(s => s.ad === "İş Güvenliği Uzmanları").satirlar;
+  assert.strictEqual(uz[1][0], "A sınıfı");
+  const ub = uz.find(x => x[0] === "Uzman Bir");
+  assert.strictEqual(ub[8], 1830); assert.strictEqual(ub[10], "Evet"); assert.strictEqual(ub[12], "22222222222");
+  assert.ok(r.vurgu["İş Güvenliği Uzmanları"].some(([row, col]) => uz[row][0] === "Uzman Bir" && col === 11));
+  const hk = r.sayfalar.find(s => s.ad === "İşyeri Hekimleri").satirlar;
+  assert.match(hk[1][0], /Tam zamanlı/); assert.strictEqual(hk[2][0], "Hekim Bir"); assert.strictEqual(hk[3][0], "Part-time");
+  assert.strictEqual(hk[4][10], "Hayır");
+  const st = r.sayfalar.find(s => s.ad === "İstatistik").satirlar;
+  assert.deepStrictEqual(st.find(x => x[0] === "A sınıfı uzman").slice(1, 5), [1, 3000, 4000, 2000]);
+});
+
+console.log(`\n${gecen} test geçti${process.exitCode ? ", bazıları başarısız" : ""}.`);

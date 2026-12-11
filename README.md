@@ -24,3 +24,16 @@ Aktif projelerin evrak durum alanlarını (Planlanıyor / Tamamlandı / İmza-On
 
 Bulgu türleri: 1) Tamamlandı ama evrak yok · 2) Evrak var ama Planlanıyor / yıllık evrak eski yıla ait · 3) İmza-Onay bekliyor, evrak yüklü · 4) İmza-Onay bekliyor, evrak yok.
 Taranan projeler 20 saat önbellekte tutulur; ikinci tarama çok daha hızlıdır.
+
+## Katip–CRM Eşleştirici (ayrı yer imi, 4. ajan)
+
+CRM'deki aktif projeleri, İSG Katip Otomasyonu eklentisinin indirdiği Excel'le **tam SGK sicil numarasıyla** eşleştirir ve tek Excel raporu verir. CRM'de, Katip'te ve e-postada hiçbir şeyi değiştirmez; Excel dosyaları bilgisayardan çıkmaz.
+
+1. Yer imi çubuğuna yeni yer imi ekleyin, adı: `Katip Eşleştirici`
+2. Adres alanına `yukleyici-katip.txt` dosyasındaki tek satırı yapıştırın.
+3. Katip Otomasyonu › **Hizmet Alan İşyerleri İSG Sözleşme Durumu** › "sonlanan sözleşmeler" ve "çalışan sayısı sıfır" kutularını işaretleyin › **Raporu Oluştur ve İndir**.
+4. CRM'de yer imine tıklayın › **CRM projelerini oku** › indirdiğiniz Excel'i seçin › kolon eşleşmesine bir kez bakın › **Eşleştirme raporunu indir**.
+
+Rapor sayfaları: Özet · Uzman · Hekim · DSP · Eşleşmedi · Haftalık Kontrol (4 liste) · Süre Kontrolü · Atama Süzgeci · Sicil Kontrolü.
+Ek: Personel Kalan Dakikalar Excel'inden personel raporu (T.C. no yalnız indirilen Excel'e geçer, saklanmaz) ve aylık çalışan sayısı raporu.
+Süre kuralları `kurallar.json` dosyasındadır; dosya değişince araç uyarı gösterir. Testler: `node test/katip-crm-eslestirici.test.js`

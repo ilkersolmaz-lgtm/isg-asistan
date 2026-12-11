@@ -1,0 +1,15 @@
+{
+  "surum": "2026-12-11",
+  "kaynak": "İSG Hizmetleri Yönetmeliği (RG 29.12.2012/28512) çalışma süreleri, ÇSGB İSG Genel Müdürlüğü sıkça sorulan sorular (soru 13). DSP kuralı İlker Solmaz'ın verdiği kural; mevzuat takipçisi (ajan 3) doğrulayacak.",
+  "dakika_calisan_basina_ay": {
+    "igu": { "az": 10, "tehlikeli": 20, "cok": 40 },
+    "ih": { "az": 5, "tehlikeli": 10, "cok": 15 },
+    "dsp": { "cok": 10 }
+  },
+  "dsp_calisan_esigi": 10,
+  "hekim_tam_zamanli_dk": 11700,
+  "notlar": [
+    "Tam zamanlı görevlendirme eşikleri bu dosyada yok; süre kontrolü bu eşikleri hesaba katmaz.",
+    "Bu dosya değişince araç bir sonraki çalışmada uyarı gösterir."
+  ]
+}
