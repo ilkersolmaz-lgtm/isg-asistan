@@ -13,7 +13,7 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.8";
+  const SURUM = "0.9";
   const SICIL_UZUNLUK = 26;
 
   const VARSAYILAN_KURALLAR = {
@@ -252,6 +252,15 @@
     return { igu, ih, dsp, kaynak };
   }
 
+  // Sonlanma nedeni: Katip Excel'indeki durum ve neden metninden okunur (İlker, 11 Aralık).
+  // "onay" = süresi içinde onaylanmadığı için düştü (yeniden atama adayı); "iptal" = OSGB ya da işveren iptal etti (öneri yok); "" = okunamadı.
+  function sonlanmaNedeni(x) {
+    const t = norm((x.durum || "") + " " + (x.neden || ""));
+    if (/(onaylanmad|onay(lama)? sure|surede onay|suresi icinde onay|onay vermed|onaylamad)/.test(t)) return "onay";
+    if (/(iptal|fesih|feshed|vazgec|istifa|is akdi)/.test(t)) return "iptal";
+    return "";
+  }
+
   // SGK sicilinin son 3 hanesi aracı (alt işveren) numarasıdır; ilk 23 hane aynı şantiyedir. 000 = ana işveren.
   const sicilKok = s => (s && s.length === SICIL_UZUNLUK ? s.slice(0, 23) : "");
   const araciNo = s => (s && s.length === SICIL_UZUNLUK ? s.slice(23) : "");
@@ -435,13 +444,24 @@
     bolum("3. Zamanında onaylanmadığı için sonlanan sözleşmeler");
     let n3 = 0;
     const crmBySicil2 = new Map(crmList.map(c => [c.sicil, c]));
+    const iptal = [];
     for (const k of katipList) for (const s of k.sonlanan) {
+      const ned = sonlanmaNedeni(s);
+      if (ned !== "onay") { iptal.push({ k, s, ned }); continue; }
       n3++;
       const c = crmBySicil2.get(k.sicil);
       hk.push(["", c ? c.musteri : "", k.firma, c ? c.projeNo : "", k.sicilHam || k.sicil, s.rol ? ROL_AD[s.rol] : "",
         [s.kisi, s.durum, s.neden, s.bitis ? "Bitiş: " + s.bitis : ""].filter(Boolean).join(" · ")]);
     }
     if (!n3) hk.push(["", katipSonuc.durumKolonuVar === false ? "Excel'de sözleşme durumu kolonu bulunamadı" : "Yok", "", "", "", "", ""]);
+    if (iptal.length) {
+      bolum("3b. Başka nedenle sonlanan sözleşmeler (OSGB ya da işveren iptali; yeniden atama önerilmez)");
+      for (const { k, s, ned } of iptal) {
+        const c = crmBySicil2.get(k.sicil);
+        hk.push(["", c ? c.musteri : "", k.firma, c ? c.projeNo : "", k.sicilHam || k.sicil, s.rol ? ROL_AD[s.rol] : "",
+          [ned === "iptal" ? "İptal" : "Neden okunamadı, kontrol edin", s.kisi, s.durum, s.neden, s.bitis ? "Bitiş: " + s.bitis : ""].filter(Boolean).join(" · ")]);
+      }
+    }
     bolum("4. Çalışan sayısı sıfır olanlar (atamaları otomatik düşer; sözleşme çekilmez, sözleşme taslağına girmez)");
     let n4 = 0;
     const gunFark = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
@@ -499,8 +519,9 @@
         const var_ = rolVar(k, r);
         if (ger[r] && !var_) {
           // Sözleşmesi sonlanmış (ör. belirlenen sürede onaylanmadığı için) rol yeniden atama adayıdır.
-          const son = k.sonlanan.filter(x => x.rol === r || !x.rol);
-          const sonNot = son.length ? ". Bu rolde sonlanan sözleşme var" + (son.some(x => /onay/.test(norm(x.durum + " " + x.neden))) ? " (onaylanmadığı için)" : "") + ": yeniden atama" : "";
+          // Yalnız süresi içinde onaylanmadığı için düşen sözleşme yeniden atama adayıdır; iptal edilenler değil (İlker, 11 Aralık).
+          const son = k.sonlanan.filter(x => (x.rol === r || !x.rol) && sonlanmaNedeni(x) === "onay");
+          const sonNot = son.length ? ". Süresi içinde onaylanmadığı için düşmüş: yeniden atama" : "";
           azS.push([1, "Atanacak", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r] || "CRM'de isim yok", k.calisan, ger.kaynak + ": " + (c.atamaTuru || c.projeTuru) + sonNot]);
         }
         else if (!ger[r] && var_) azS.push([2, "Hizmet alınmıyor görünüyor ama Katip'te atama var", c.musteri, k.firma, c.projeNo, c.sicilHam, ROL_AD[r], c.kisi[r], k.calisan, (ger.kaynak || "CRM") + ": " + (c.atamaTuru || c.projeTuru || "boş")]);

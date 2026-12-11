@@ -192,7 +192,16 @@ t("Atama süzgeci: sonlanan sözleşmeli rol yeniden atama olarak işaretlenir",
   const k2 = JSON.parse(JSON.stringify(katip.kayitlar)); const x = k2.find(k => k.sicil === S(3)); x.calisan = 5;
   const r = C.raporHazirla(crm, { kayitlar: k2, sorunlu: [] }, { tarih: "2026-12-11" });
   const a = r.sayfalar.find(s => s.ad === "Atama Süzgeci").satirlar;
-  assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(3) && r[5] === "Hekim" && /sonlanan sözleşme var.*yeniden atama/.test(r[8])));
+  assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(3) && r[5] === "Hekim" && /onaylanmadığı için düşmüş: yeniden atama/.test(r[8])));
+});
+t("Sonlanma nedeni: iptal edilen sözleşme yeniden atama önerisine girmez, 3b'de listelenir", () => {
+  const k2 = JSON.parse(JSON.stringify(katip.kayitlar)); const x = k2.find(k => k.sicil === S(3)); x.calisan = 5;
+  x.sonlanan[0].durum = "İşveren tarafından iptal edildi";
+  const r = C.raporHazirla(crm, { kayitlar: k2, sorunlu: [] }, { tarih: "2026-12-11" });
+  const a = r.sayfalar.find(s => s.ad === "Atama Süzgeci").satirlar;
+  assert.ok(a.some(r => r[0] === "Atanacak" && r[4] === S(3) && r[5] === "Hekim" && !/yeniden atama/.test(r[8])));
+  const h = r.sayfalar.find(s => s.ad === "Haftalık Kontrol").satirlar, m = JSON.stringify(h);
+  assert.ok(m.includes("3b. Başka nedenle sonlanan") && h.some(r => r[4] === S(3) && /^İptal/.test(r[6])));
 });
 t("Atama süzgeci: çalışan sayısı 0 olan firmaya atama önerilmez, ayrı satırda gösterilir", () => {
   const a = sayfa("Atama Süzgeci");
