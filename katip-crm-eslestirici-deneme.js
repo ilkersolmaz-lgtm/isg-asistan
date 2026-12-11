@@ -2813,12 +2813,13 @@
   // Son tam okuma (A_LISTE) ve proje önbelleği (A_CRM) bu tarayıcıda saklı: CRM'de başka sayfada panel açılınca liste yeniden okunmaz (İlker, 11 Aralık).
   function crmGeriYukle() {
     const L = jsonOku(A_LISTE), ob = jsonOku(A_CRM);
-    if (!L || !L.ids || !ob) return false;
-    let an; try { an = JSON.parse(L.an); } catch (e) { return false; }
+    const neden = m => { $("crmdurum").textContent = m; return false; };
+    if (!L || !L.ids || !ob) return neden("Bu tarayıcıda tamamlanmış CRM okuması yok: bir kez okuyun, sonra başka sayfada yeniden okunmaz.");
+    let an; try { an = JSON.parse(L.an); } catch (e) { return neden("Önceki CRM okuması çözülemedi: bir kez yeniden okuyun."); }
     const bolgeAn = $("bolge").value.trim();
     if ((an[1] || "") !== bolgeAn) { $("crmdurum").textContent = `Son okuma "${an[1] || "tüm bölgeler"}" için yapılmış; "${bolgeAn || "tüm bölgeler"}" için CRM'i yeniden okuyun.`; return false; }
     const ids = Object.keys(L.ids), var_ = ids.filter(id => ob[id] && ob[id].p);
-    if (!var_.length || var_.length < ids.length * 0.9) return false;
+    if (!var_.length || var_.length < ids.length * 0.9) return neden(`Önceki okumanın ${ids.length} projesinden ${var_.length} tanesi bu tarayıcıda kayıtlı: bir kez yeniden okuyun (kayıtlı projeler hızlı geçer).`);
     $("tum").checked = !!an[0];
     const suz = L.bolge && L.bolge.suzgec;
     let tumu = var_.map(id => {
