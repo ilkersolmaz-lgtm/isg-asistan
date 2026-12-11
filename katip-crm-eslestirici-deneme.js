@@ -535,6 +535,47 @@
     }
     sayfalar.push({ ad: "Eşleşmedi", satirlar: es });
 
+    // Uyuşmazlıklar (İlker, 11 Aralık): Katip ile CRM arasında atanan kişi ya da görev süresi farklı olan projeler ayrı sayfada, renkli uyarı olarak.
+    // İsim: farklı kişi ya da bir tarafta kişi yok → kırmızı. Süre: bir tarafta yok ya da fark büyük (30 dk ve üstü ya da büyük sürenin %20'si ve üstü)
+    // → kırmızı, küçük fark → sarı. DSP için CRM'de süre alanı yok, yalnız isim karşılaştırılır. CRM görev saati birimi seçilmemişse süre karşılaştırılmaz.
+    const SU = "Uyuşmazlıklar";
+    const su = [["Uyarı", "Alan", "Rol", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no",
+      "Katip'teki değer", "CRM'deki değer", "Süre farkı (dk, Katip − CRM)", "CRM son okuma"]];
+    const suSatir = [];
+    for (const { c, k } of E.eslesen) {
+      const ger = gerekliRoller(c, k.calisan, K);
+      const ortak = [c.musteri, k.firma, c.projeNo, c.proje, c.sicilHam || c.sicil];
+      for (const r of ROLLER) {
+        const kk = rolKisi(k, r) || "", ck = c.kisi[r] || "";
+        if (kk || ck) {
+          let uyari = "";
+          if (kk && ck && !ayniKisi(kk, ck)) uyari = "Farklı kişi atanmış";
+          else if (!kk && ck) uyari = "Katip'te atama yok";
+          else if (kk && !ck) uyari = "CRM'de kişi yazılı değil";
+          if (uyari) suSatir.push([1, true, [uyari, "İsim", ROL_AD[r], ...ortak, kk || "(yok)", ck || "(yok)", "", okumaZamani(c.sonOkuma)]]);
+        } else if (ger[r]) suSatir.push([1, true, ["İki tarafta da atama yok", "İsim", ROL_AD[r], ...ortak, "(yok)", "(yok)", "", okumaZamani(c.sonOkuma)]]);
+        if (r === "dsp" || !birim) continue;
+        const ks = rolSure(k, r), csDk = crmDk(c.sure[r]);
+        if ((ks == null && csDk == null) || (ks != null && csDk != null && ks === csDk)) continue;
+        if (!kk && !ck && ks == null) continue;
+        let uyari, kirmizi = true, sira = 2;
+        if (csDk == null) uyari = "CRM'de süre yok";
+        else if (ks == null) uyari = "Katip'te süre yok";
+        else {
+          const fark = ks - csDk, buyuk = Math.abs(fark) >= 30 || Math.abs(fark) >= 0.2 * Math.max(ks, csDk);
+          uyari = (fark < 0 ? "Katip'te süre eksik" : "Katip'te süre fazla") + (buyuk ? " (büyük fark)" : " (küçük fark)");
+          kirmizi = buyuk; sira = buyuk ? 2 : 3;
+        }
+        suSatir.push([sira, kirmizi, [uyari, "Süre", ROL_AD[r], ...ortak, ks == null ? "(yok)" : ks + " dk", csDk == null ? "(yok)" : csDk + " dk",
+          ks != null && csDk != null ? ks - csDk : "", okumaZamani(c.sonOkuma)]]);
+      }
+    }
+    suSatir.sort((x, y) => x[0] - y[0] || Math.abs(Number(y[2][10]) || 0) - Math.abs(Number(x[2][10]) || 0));
+    suSatir.forEach(([, kir, row]) => { su.push(row); const renk = kir ? "kirmizi" : "sari"; [0, 8, 9].forEach(col => isaret(SU, su.length - 1, col, renk)); });
+    if (!suSatir.length) su.push(["Eşleşen projelerde Katip ile CRM arasında isim ya da süre farkı yok."]);
+    if (!birim) su.push(["Not: CRM görev saati birimi seçilmediği için süreler karşılaştırılmadı (saat ya da dakika seçin); yalnız isimler karşılaştırıldı."]);
+    sayfalar.push({ ad: SU, satirlar: su });
+
     // M2: haftalık kontrol
     const hk = [["Liste", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Sicil no", "Rol", "Ayrıntı"]];
     const bolum = t => hk.push([t, "", "", "", "", "", ""]);
@@ -888,7 +929,7 @@
     sayfalar.unshift(atanacakSayfa);
     sayfalar.unshift({ ad: "Özet", satirlar: oz, ozet: true });
 
-    return { sayfalar, vurgu, E, sayilar: { eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay,
+    return { sayfalar, vurgu, E, sayilar: { uyusmaz: suSatir.length, uyusmazKirmizi: suSatir.filter(x => x[1]).length, eslesen: E.eslesen.length, crmYalniz: E.crmYalniz.length, katipYalniz: E.katipYalniz.length, n1, n2, n3, n4, atanacak: atSay,
       bolge: bolge ? { ic: bolge.ic.length, dis: bolge.dis.length, bos: bolge.bos.length, alanVar: true } : o.bolge ? { alanVar: false } : null } };
   }
 
@@ -1743,6 +1784,7 @@
       durumYaz(`Rapor indirildi.\n${n.eslesen} proje eşleşti; eşleşmeyen ${n.crmYalniz} CRM projesi ve ${n.katipYalniz} Katip sicili "Eşleşmedi" sayfasında.\nKatip'te ataması olmayan gerekli rol: ${n.n1} · Ataması düşmüş: ${n.n2} · Sonlanan sözleşme: ${n.n3} · Çalışan sayısı sıfır: ${n.n4}` +
         `\nAtanacaklar: ${n.atanacak.firma} firma (${n.atanacak.igu} uzman, ${n.atanacak.ih} hekim, ${n.atanacak.dsp} DSP), kontrol et: ${n.atanacak.kontrol}` +
         (n.bolge && n.bolge.alanVar ? `\nBölge "${bolgeAn}": ${n.bolge.ic} proje raporda` + (n.bolge.bos ? `, alanı boş ${n.bolge.bos} (sarı)` : "") + "." : n.bolge ? "\nHizmet Kapsam Alanı okunamadı: bölge ayrımı yapılmadı. Önbelleği yenileyip CRM'i yeniden okuyun." : "") +
+        (n.uyusmaz ? `\nKatip–CRM uyuşmazlığı (isim ve süre): ${n.uyusmaz} satır, ${n.uyusmazKirmizi} tanesi kırmızı ("Uyuşmazlıklar" sayfası).` : "") +
         (uyarilar.length ? "\n\nUyarı: " + uyarilar.join("\n") : ""));
       indirLinki();
     } catch (e) { durumYaz("Hata: " + e.message + "\nBu mesajı bana iletin."); }

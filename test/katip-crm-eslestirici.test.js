@@ -120,6 +120,28 @@ t("crmKaydi: Uzman / Doktor Görev Saati süre alanı olarak okunur; fark yalnı
   const dk = C.raporHazirla([c], ka, { tarih: "2026-12-11", crmSureBirim: "dk" });
   assert.ok(dk.vurgu.Uzman.some(([, k]) => k === 9), "5 dk ≠ 300 dk, fark işaretlenir");
 });
+t("Uyuşmazlıklar sayfası: Katip–CRM isim ve süre farkı renkli listelenir", () => {
+  if (process.env.KATIP_ANA) return; // yalnız deneme sürümünde
+  const p1 = crmProje(109, S(9), { "Proje Tehlike Sınıfı": "Tehlikeli", "Atanan Uzman": "Uzman Bir", "Uzman Görev Saati": "4" });
+  const p2 = crmProje(110, S(10), { "Proje Tehlike Sınıfı": "Tehlikeli", "Atanan Uzman": "Uzman Bir", "Uzman Görev Saati": "5" });
+  const p3 = crmProje(111, S(11), { "Proje Tehlike Sınıfı": "Tehlikeli", "Atanan Uzman": "Uzman Üç", "Uzman Görev Saati": "5" });
+  const ka = C.katipKayitlari([
+    [S(9), "ETA ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 300, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(10), "TETA ÖRNEK", 15, "Tehlikeli", "Uzman Bir", 290, "Onaylandı", "", "", "", "", "", "", ""],
+    [S(11), "İOTA ÖRNEK", 15, "Tehlikeli", "Uzman İki", 300, "Onaylandı", "", "", "", "", "", "", ""]], esl);
+  const r = C.raporHazirla([p1, p2, p3].map(C.crmKaydi), ka, { tarih: "2026-12-11", crmSureBirim: "saat" });
+  const su = r.sayfalar.find(x => x.ad === "Uyuşmazlıklar").satirlar;
+  const bul = (alan, re) => su.findIndex(x => x[1] === alan && re.test(x[0]));
+  const isim = bul("İsim", /Farklı kişi/); assert.ok(isim > 0, "farklı uzman satırı");
+  assert.strictEqual(su[isim][8], "Uzman İki"); assert.strictEqual(su[isim][9], "Uzman Üç");
+  const buyuk = bul("Süre", /fazla \(büyük/); assert.strictEqual(su[buyuk][10], 60);
+  const kucuk = bul("Süre", /eksik \(küçük/); assert.strictEqual(su[kucuk][10], -10);
+  const v = r.vurgu["Uyuşmazlıklar"];
+  assert.ok(v.some(([i, , renk]) => i === isim && renk === "kirmizi"));
+  assert.ok(v.some(([i, , renk]) => i === kucuk && renk === "sari"));
+  const yok = C.raporHazirla([C.crmKaydi(p3)], ka, { tarih: "2026-12-11" }).sayfalar.find(x => x.ad === "Uyuşmazlıklar").satirlar;
+  assert.ok(yok.some(x => /Farklı kişi/.test(x[0])) && yok.some(x => /birimi seçilmediği/.test(x[0])), "birim yokken yalnız isimler");
+});
 
 t("gerekliRoller: CRM Proje Türü belirler (OSGB, İş Güvenliği Uzmanı, İşyeri Hekimi, Diğer Sağlık Personeli)", () => {
   const g = tur => C.gerekliRoller(C.crmKaydi(crmProje(200, S(20), { "Proje Türü": tur, "Proje Tehlike Sınıfı": "Az Tehlikeli", "Çalışan Sayısı": "5" })), 5);
