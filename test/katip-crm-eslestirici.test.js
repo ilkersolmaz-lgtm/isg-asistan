@@ -734,17 +734,25 @@ if (DEN) {
     const ks = C.katipKayitlari([["BAŞKA A.Ş.", S(91), "Adres", 6, "Tehlikeli", "Uzman Bir", 60, "", ""]], C.kolonEsle(hb, C.KATIP_ALANLAR), { basliklar: hb });
     const p = (pid, sic, il) => C.crmKaydi({ pid, projeNo: "S" + pid, proje: "P" + pid, musteri: "Firma " + pid, bk: 3,
       alanlar: { "Proje SGK Sicil No-1": sic, "Çalışan Sayısı": "6", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Hizmet Verilen İl": il } });
-    const r = C.raporHazirla([p(191, S(91), "İSTANBUL"), p(192, S(92), "TEKİRDAĞ"), p(193, S(93), "KOCAELİ")], ks, { tarih: "2026-12-11" });
+    const pd = C.crmKaydi({ pid: 194, projeNo: "S194", proje: "Çorlu", musteri: "NE-SAÇ AYAKKABI TEKSTİL SAN.VE TİC.LTD.ŞTİ", bk: 3,
+      alanlar: { "Proje SGK Sicil No-1": S(94), "Çalışan Sayısı": "6", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Hizmet Verilen İl": "TEKİRDAĞ" } });
+    const pu = (pid, sic, uz, dr) => C.crmKaydi({ pid, projeNo: "S" + pid, proje: "P" + pid, musteri: "Firma " + pid, bk: 3,
+      alanlar: { "Proje SGK Sicil No-1": sic, "Çalışan Sayısı": "6", "Proje Tehlike Sınıfı": "Tehlikeli", "Proje Türü": "OSGB", "Hizmet Verilen İl": "TEKİRDAĞ", "Atanan Uzman": uz, "Atanan Doktor": dr } });
+    const r = C.raporHazirla([p(191, S(91), "İSTANBUL"), p(192, S(92), "TEKİRDAĞ"), p(193, S(93), "KOCAELİ"), pd,
+      pu(195, S(95), "Uzman Beş", ""), pu(196, S(96), "Kapsam Dışı", "Kapsam Dışı")], ks, { tarih: "2026-12-11" });
     const at = r.sayfalar.find(s => s.ad === "Atanacaklar").satirlar, si = at[0].indexOf("Hizmet Alan İşyeri SGK/DETSİS No");
     assert.ok(!at.some(x => x[si] === S(92)), "Tekirdağ Atanacak değil");
     assert.ok(at.some(x => x[si] === S(93)), "Kocaeli Katip'te yoksa Atanacak");
+    assert.ok(at.some(x => x[si] === S(94)), "Tekirdağ'da doğrudan hizmet verilen firma (Ne-Saç) normal kontrol edilir");
+    assert.ok(at.some(x => x[si] === S(95)), "Tekirdağ'da CRM'de uzman adı yazan proje bizim: normal kontrol");
+    assert.ok(!at.some(x => x[si] === S(96)), "uzman/doktor Kapsam Dışı: tedarikçi, Atanacak değil");
     const es = r.sayfalar.find(s => s.ad === "Eşleşmedi").satirlar;
     const e92 = es.find(x => x[5] === S(92)); assert.strictEqual(e92[0], "CRM'de var, Katip'te yok (tedarikçi ili)"); assert.match(e92[6], /TEKİRDAĞ.*tedarikçi/);
     assert.strictEqual(es.find(x => x[5] === S(93))[0], "CRM'de var, Katip'te yok");
     const cu = r.sayfalar.find(s => s.ad === "CRM Uyarıları").satirlar;
     assert.ok(!cu.some(x => x[3] === S(92) && x[4] === "Proje SGK Sicil No"), "tedarikçi ili CRM uyarısı değil");
-    assert.strictEqual(r.sayilar.tedarikci.proje, 1);
-    const oz = C.sadelestir(r).sayfalar[0].satirlar.find(x => x[0] === "Tedarikçi ili"); assert.match(oz[1], /^1 proje hizmet verilen ili Tekirdağ/);
+    assert.strictEqual(r.sayilar.tedarikci.proje, 2);
+    const oz = C.sadelestir(r).sayfalar[0].satirlar.find(x => x[0] === "Tedarikçi ili"); assert.match(oz[1], /^2 proje hizmet verilen ili Tekirdağ/);
   });
 }
 

@@ -13,8 +13,19 @@
   // =====================================================================
   // ÇEKİRDEK: tarayıcı olmadan da çalışır (test: node test/katip-crm-eslestirici.test.js)
   // =====================================================================
-  const SURUM = "0.24-deneme";
+  const SURUM = "0.25-deneme";
   const SICIL_UZUNLUK = 26;
+
+  // Tedarikçi ili (İlker, 11 Aralık): Naz Teknik bölgesinde komşu il olarak yalnız Tekirdağ'da bazı projelerde tedarikçi OSGB ile
+  // çalışılır. Kural (İlker'in sözü): CRM'de hizmet verilen il Tekirdağ ve atanan uzman ya da doktor adı yazıyorsa biz hizmet veririz,
+  // proje normal kontrol edilir; uzman ve doktor alanı boş ya da "Kapsam Dışı" ise tedarikçi hizmet verir. Tedarikçi projesinin sicili
+  // bizim Katip'imizde yoksa "Atanacak" sayılmaz, Eşleşmedi'de "tedarikçi ili" olarak görünür.
+  const TEDARIKCI_ILLER = ["Tekirdağ"];
+  // Yedek liste: tedarikçi ilinde doğrudan bizim uzman ve hekimlerimizin gittiği firmalar (İlker, 11 Aralık). CRM'de uzman/doktor adı
+  // boş kalmış olsa da bunlar normal kontrol edilir.
+  // CRM müşteri adının ya da proje adının içinde geçen parça yazılır; büyük/küçük harf, Türkçe harf, boşluk ve noktalama farkı yok sayılır.
+  // Liste değişince yalnız burası düzeltilir.
+  const DOGRUDAN_HIZMET = ["Polifarma", "Aroma İlaç", "YMY Uluslar Arası", "Pusula Sac Metal", "Ne-Saç", "Nero Teknik Tekstil", "Doğuş Tekstil"];
 
   // Tek kural tablosu: yürürlükteki mevzuat (mevzuat.gov.tr'den 11.12.2026'da okundu). Süre kontrolü, atama süzgeci,
   // atanacaklar, DSP uyarısı ve şantiye raporu yalnız bu tabloyu kullanır. Mevzuat değişirse yalnız burası güncellenir.
@@ -383,9 +394,11 @@
   }
   // Tedarikçi illeri (İlker, 11 Aralık): komşu il olarak bölgemize giren ama tedarikçi OSGB ile çalışılan iller. Bu illerdeki
   // projenin sicili bizim Katip'imizde yoktur; "Atanacak" sayılmaz, Eşleşmedi'de "CRM'de var, Katip'te yok (tedarikçi ili)" olarak görünür.
-  const TEDARIKCI_ILLER = ["Tekirdağ"];
   const tedarikciListesi = v => (v == null ? TEDARIKCI_ILLER : Array.isArray(v) ? v : String(v).split(",")).map(x => norm(x)).filter(Boolean);
-  const tedarikciIli = (c, liste) => { const n = norm(c && c.il); return !!n && liste.some(x => n.includes(x)); };
+  const sikis = v => norm(v).replace(/[^a-z0-9]/g, "");
+  const dogrudanMi = (c, liste) => { const ad = sikis((c && c.musteri) + " " + (c && c.proje)); return (liste || DOGRUDAN_HIZMET).some(x => sikis(x) && ad.includes(sikis(x))); };
+  const bizimAtama = c => !!c && ["igu", "ih"].some(r => { const v = (c.kisi || {})[r]; return !!v && !BOS_DEGER.test(norm(v)) && !/kapsam disi/.test(norm(v)); });
+  const tedarikciIli = (c, liste, dogrudan) => { const n = norm(c && c.il); return !!n && liste.some(x => n.includes(x)) && !bizimAtama(c) && !dogrudanMi(c, dogrudan); };
   function crmKaydi(p) {
     const A = p.alanlar || {};
     const d = (re, haric) => { const x = alanBul(A, re, haric); return x ? String(x.deger || "").trim() : ""; };
@@ -685,7 +698,7 @@
     // Bayi referans kanalı dolu projeler atanacak sayılmaz (İlker, 11 Aralık); Haftalık Kontrol'de ayrı listelenir.
     const bayiMi = c => !!(c && c.bayi && c.bayi.bayi);
     const bayiDisi = [];
-    const tedIller = tedarikciListesi(o.tedarikciIller), tedMi = c => tedarikciIli(c, tedIller);
+    const tedIller = tedarikciListesi(o.tedarikciIller), tedMi = c => tedarikciIli(c, tedIller, o.dogrudanHizmet);
     const isaret = (sayfa, r, c, renk) => { (vurgu[sayfa] = vurgu[sayfa] || []).push([r, c, renk || "sari"]); };
     const fmtTarih = d => d ? d.split("-").reverse().join(".") : "";
     const okumaZamani = t => t ? new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
@@ -719,7 +732,7 @@
     const es = [["Taraf", "CRM müşteri adı", "İSG Katip müşteri adı", "Proje sipariş no", "Proje adı", "Sicil no", "Neden", "Olası düzeltme (öneri, onaysız uygulanmaz)", "CRM son okuma"]];
     for (const c of E.crmYalniz) {
       const ted = !c.sicilSorun && tedMi(c);
-      const neden = c.sicilSorun ? "CRM sicili: " + c.sicilSorun : ted ? `Hizmet verilen il ${c.il}: bu ilde tedarikçiyle çalışılıyor, sicilin bizim Katip'imizde olmaması beklenir. Atanacak sayılmadı.`
+      const neden = c.sicilSorun ? "CRM sicili: " + c.sicilSorun : ted ? `Hizmet verilen il ${c.il}, CRM'de atanan uzman ve doktor yok: tedarikçi hizmet veriyor, sicilin bizim Katip'imizde olmaması beklenir. Atanacak sayılmadı.`
         : "Bu sicil Katip Excel'inde yok (NACE değişmiş, atama yok ya da sicil hatalı olabilir)";
       es.push([ted ? "CRM'de var, Katip'te yok (tedarikçi ili)" : "CRM'de var, Katip'te yok", c.musteri, "", c.projeNo, c.proje, c.sicilHam, neden, sicilOnerisi(c.sicil, katipList, c.musteri + " " + c.proje), okumaZamani(c.sonOkuma)]);
     }
@@ -1422,7 +1435,7 @@
       ["CRM'de düzeltilecek alan", n.cuSay != null ? n.cuSay : ""],
       ["Bayi referans kanalı", bayiMetin],
       ...(n.tedarikci ? [["Tedarikçi ili", n.tedarikci.ilOkunan
-        ? `${n.tedarikci.proje} proje hizmet verilen ili ${n.tedarikci.iller} olduğu için Atanacak sayılmadı: bu ilde tedarikçiyle çalışılıyor, sicilin Katip'te olmaması beklenir. Eşleşmedi sayfasında "tedarikçi ili" satırları.`
+        ? `${n.tedarikci.proje} proje hizmet verilen ili ${n.tedarikci.iller} ve CRM'de atanan uzman ve doktor olmadığı için Atanacak sayılmadı: tedarikçi hizmet veriyor, sicilin Katip'te olmaması beklenir. Uzman ya da doktor adı yazan Tekirdağ projeleri normal kontrol edildi. Eşleşmedi sayfasında "tedarikçi ili" satırları.`
         : `CRM'de hizmet verilen il alanı okunamadı; ${n.tedarikci.iller} projeleri ayrılamadı. Bir sonraki CRM okumasında gelir.`]] : []),
       ["Eşleşmeyen", `${n.crmYalniz || 0} CRM projesi Katip'te yok, ${n.katipYalniz || 0} Katip sicili CRM'de yok`],
       ...bul(/^(CRM'de okunan proje|Katip Excel'indeki sicil|Katip kaynağı|Eşleşen proje)$/),
