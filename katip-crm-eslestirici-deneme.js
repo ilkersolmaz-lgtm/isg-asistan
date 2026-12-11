@@ -2518,16 +2518,19 @@
         } catch (e) { hata++; }
       }
     };
-    await Promise.all(Array.from({ length: ESZAMANLI }, isci));
+    // "Beklemeden indir": yolda olan okumalar beklenmez, rapor hemen eldeki bilgiyle hazırlanır.
+    const durdu = new Promise(r => { durdurBildir = r; });
+    await Promise.race([Promise.all(Array.from({ length: ESZAMANLI }, isci)), durdu]);
+    durdurBildir = null;
     jsonYaz(A_CRM, ob);
     return { okunan, kalan: eski.length - okunan };
   }
   // Rapor öncesi doğrulama sürerken tuş açık kalır ve "beklemeden indir" olur (İlker, 11 Aralık: tuş kapalı görününce bozuk sandı).
-  let raporSuruyor = false, tazeDurdur = false;
+  let raporSuruyor = false, tazeDurdur = false, durdurBildir = null;
   const RAPOR_ETIKET = "Atama kontrolü raporunu indir";
   $("rapor").onclick = async () => {
     if (raporSuruyor) {
-      if (!tazeDurdur) { tazeDurdur = true; $("rapor").disabled = true; $("rapor").textContent = "Rapor hazırlanıyor…"; durumYaz("Doğrulama durduruldu; rapor şimdiki bilgiyle hazırlanıyor. Taze okunamayan projeler raporda \"CRM son okuma\" kolonunda görünür."); }
+      if (!tazeDurdur) { tazeDurdur = true; if (durdurBildir) durdurBildir(); $("rapor").disabled = true; $("rapor").textContent = "Rapor hazırlanıyor…"; durumYaz("Doğrulama durduruldu; CRM'den okuma yapılmıyor. Rapor eldeki bilgiyle hazırlanıyor. Taze okunamayan projeler raporda \"CRM son okuma\" kolonunda görünür."); }
       return;
     }
     if (eksikAdim()) { durumYaz(eksikAdim()); return; }
@@ -2550,7 +2553,8 @@
       // Uyuşmazlık çıkan ve bugün okunmamış CRM projeleri raporlanmadan önce CRM'den taze okunur, rapor yeniden hazırlanır (İlker, 11 Aralık).
       const taze = await uyusmazlariTazele(sonuc);
       $("rapor").disabled = true; $("rapor").textContent = "Rapor hazırlanıyor…";
-      if (taze.okunan) sonuc = raporHazirla(crm, ks, secenek);
+      const asama = async m => { durumYaz(m + "\nCRM'den artık okuma yapılmıyor."); await new Promise(r => setTimeout(r, 30)); };
+      if (taze.okunan) { await asama(`Doğrulama bitti (${taze.okunan} proje taze okundu). Rapor sayfaları yeniden hesaplanıyor…`); sonuc = raporHazirla(crm, ks, secenek); }
       if (taze.kalan) uyarilar.push(`${taze.kalan} uyuşmaz proje bugün taze okunamadı; "CRM son okuma" kolonuna bakın.`);
       if (crmDegisim && (crmDegisim.yeni.length || crmDegisim.cikan.length)) {
         const ot = new Date(crmDegisim.onceki || 0).toLocaleDateString("tr-TR");
@@ -2563,6 +2567,7 @@
       $("cekkopya").disabled = !cekL.length && !cokL.length;
       $("cekbilgi").textContent = cekL.length || cokL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil hazır.` : "Aşağı çekilecek sözleşme ve çoklu atama yok.";
       const sade = sadelestir(sonuc);
+      await asama(`Excel dosyası yazılıyor (${sade.sayfalar.length} sayfa). Büyük raporda yarım dakika sürebilir…`);
       await excelYaz(`Katip_CRM_Eslestirme_${bugun}.xlsx`, sade.sayfalar, sade.vurgu);
       const yeniG = gecmisGuncelle(jsonOku(A_GECMIS), ks.kayitlar, bugun);
       if (!jsonYaz(A_GECMIS, yeniG)) uyarilar.push("Geçmiş kaydedilemedi");
