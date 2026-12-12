@@ -2794,6 +2794,171 @@
       const bas = norm(q); return r.sort((a, b) => (norm(b.firma).startsWith(bas) ? 1 : 0) - (norm(a.firma).startsWith(bas) ? 1 : 0));
     }
     const sozDurum = (m, uy) => { sozMesaj = [m, !!uy]; const d = $("szmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    // ---- Seçili sözleşmeleri Katip'ten indirme (İlker, 12 Aralık 09:43) ----
+    // Katip'te Devam Eden sekmesinde bir sözleşme satırına basılıp detayı açılınca sözleşme PDF'i kendiliğinden iner. Panel bu indirmeyi
+    // bir kez izleyerek öğrenir: İlker tek bir sözleşmenin detayını kendisi açar; panel o sırada sayfanın yaptığı okuma isteğini ve isteğin
+    // hangi Sözleşme ID'siyle yapıldığını görür. Sonra seçili her sözleşme için aynı okuma isteğini o sözleşmenin ID'siyle yapar ve PDF'i
+    // "Firma adı - İGU.pdf" adıyla indirir. Panel Katip'te hiçbir tuşa basmaz, hiçbir şey kaydetmez. Oturum anahtarı gibi başlıkların değerleri
+    // yalnız bu sekmenin belleğinde durur, kaydedilmez; isteğin kalıbında T.C.'ye benzer 11 haneli sayı varsa kalıp da kaydedilmez.
+    const A_SZKALIP = "katipCrm_v1_sozIndirKalip";
+    const SZK = window.__ktSzKanca || (window.__ktSzKanca = { son: [], satir: null, dinle: null, satirOku: null, kalip: null });
+    const SZ_SURE = 180000, GIZLI_BASLIK = /(auth|token|csrf|xsrf|bearer|cookie|session|oturum|key|secret|sign)/i;
+    const tcGibi = s => /(^|\D)[1-9]\d{10}(\D|$)/.test(String(s || ""));
+    const rxKac = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const abMi = v => Object.prototype.toString.call(v) === "[object ArrayBuffer]";
+    async function szVeri(tip, g) {
+      try {
+        if (g && typeof g !== "string" && !abMi(g) && typeof g.arrayBuffer === "function") g = await g.arrayBuffer();
+        if (abMi(g)) {
+          const b = new Uint8Array(g, 0, Math.min(5, g.byteLength));
+          if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return { tur: "pdf", veri: g };
+          if (!/(json|text)/i.test(tip || "")) return null;
+          g = new TextDecoder().decode(g);
+        }
+        if (typeof g === "string") { const m = g.replace(/\\[rn]/g, "").match(/"(JVBERi0[A-Za-z0-9+/=]{200,})"/); if (m) return { tur: "b64", veri: m[1] }; }
+      } catch (e) {}
+      return null;
+    }
+    const szTaze = () => SZK.satir && Date.now() - SZK.satir.t < SZ_SURE;
+    if (!SZK.kuruldu) {
+      SZK.kuruldu = true;
+      const kayit = (z, tip, g) => {
+        if (!szTaze()) return;
+        z.t = Date.now(); SZK.son.push(z); if (SZK.son.length > 25) SZK.son.shift();
+        szVeri(tip, g).then(v => { if (v) { z.pdf = v.tur; if (SZK.dinle) SZK.dinle(z, v); } else if (typeof g === "string") z.metin = g.slice(0, 200000);
+          else if (abMi(g) && /(json|text)/i.test(tip || "")) try { z.metin = new TextDecoder().decode(g).slice(0, 200000); } catch (e) {} });
+      };
+      const XP = XMLHttpRequest.prototype; SZK.xo = XP.open; SZK.xs = XP.send; SZK.xh = XP.setRequestHeader;
+      XP.open = function (m, u) { try { this.__ksz = { y: "xhr", m: String(m || "GET").toUpperCase(), u: new URL(String(u), location.href).href, h: {} }; } catch (e) {} return SZK.xo.apply(this, arguments); };
+      XP.setRequestHeader = function (k, v) { try { if (this.__ksz) this.__ksz.h[k] = String(v); } catch (e) {} return SZK.xh.apply(this, arguments); };
+      XP.send = function (b) {
+        try { const z = this.__ksz; if (z && szTaze()) { z.b = typeof b === "string" ? b : b == null ? null : undefined;
+          this.addEventListener("load", () => { try { const rt = this.responseType;
+            kayit(z, this.getResponseHeader("content-type") || "", rt === "" || rt === "text" ? this.responseText : rt === "json" ? JSON.stringify(this.response) : this.response); } catch (e) {} }); } } catch (e) {}
+        return SZK.xs.apply(this, arguments);
+      };
+      if (window.fetch) {
+        SZK.fo = window.fetch;
+        window.fetch = function (girdi, ayar) {
+          const p = SZK.fo.apply(this, arguments);
+          try { if (szTaze()) { const istek = typeof girdi === "string" || (typeof URL !== "undefined" && girdi instanceof URL) ? null : girdi;
+            const z = { y: "fetch", m: String((ayar && ayar.method) || (istek && istek.method) || "GET").toUpperCase(), u: new URL(String(istek ? istek.url : girdi), location.href).href, h: {},
+              b: ayar && typeof ayar.body === "string" ? ayar.body : ayar && ayar.body != null ? undefined : null };
+            try { new Headers((ayar && ayar.headers) || (istek && istek.headers) || {}).forEach((v, k) => { z.h[k] = v; }); } catch (e) {}
+            p.then(r => { const c = r.clone(), tip = c.headers.get("content-type") || ""; (/(json|text)/i.test(tip) ? c.text() : c.arrayBuffer()).then(g => kayit(z, tip, g)).catch(() => {}); }).catch(() => {}); } } catch (e) {}
+          return p;
+        };
+      }
+      const yeniPencere = u => { try { if (u && szTaze() && !/^(blob|data|javascript|about):/i.test(String(u))) { const z = { y: "git", m: "GET", u: new URL(String(u), location.href).href, h: {}, b: null, t: Date.now() };
+        SZK.son.push(z); if (SZK.son.length > 25) SZK.son.shift(); if (SZK.dinle) SZK.dinle(z, null); } } catch (e) {} };
+      const wo = window.open; window.open = function (u) { yeniPencere(u); return wo.apply(this, arguments); };
+      // Sayfadaki tıklamalar yalnız izlenir: hizmet sözleşmesi tablosunda basılan satırın Sözleşme ID'si hatırlanır (3 dakika).
+      document.addEventListener("click", e => { try {
+        if (!document.getElementById("katip-crm-katip-host") || !SZK.satirOku) return;
+        const t = e.target; if (!t || !t.closest || t.closest("#katip-crm-katip-host")) return;
+        const tr = t.closest("tr"), x = tr && SZK.satirOku(tr); if (x) SZK.satir = { x, t: Date.now() };
+        const a = t.closest("a[href]"); if (a && (a.hasAttribute("download") || /(pdf|indir|download|dosya|belge|goruntule|görüntüle)/i.test(a.getAttribute("href") || ""))) yeniPencere(a.href);
+      } catch (e) {} }, true);
+    }
+    SZK.satirOku = tr => {
+      const tablo = tr.closest("table"); if (!tablo || host.contains(tablo) || tr.querySelector("th")) return null;
+      const B = basliklar(tablo); if (ktTabloTuru(B) !== "hizmet") return null;
+      const l = pkSozlesmeler(B, [[...tr.cells].map(td => td.textContent.replace(/\s+/g, " ").trim())]);
+      const x = l && l[0]; return x && x.id ? { id: String(x.id), sicil: x.sicil, rol: x.rol } : null;
+    };
+    const szSinir = d => new RegExp("(^|[^0-9A-Za-z])" + rxKac(d) + "(?=[^0-9A-Za-z]|$)", "g");
+    const szIcinde = (s, d) => !!s && szSinir(d).test(s);
+    const szYerKoy = (s, d, yer) => s == null ? s : s.replace(szSinir(d), (m, o) => o + yer);
+    function szAdim(z, d, yer) {
+      const h = {}, hg = {}; for (const [k, v] of Object.entries(z.h || {})) (GIZLI_BASLIK.test(k) ? hg : h)[k] = v;
+      return { y: z.y === "xhr" ? "xhr" : "fetch", m: z.m, u: szYerKoy(z.u, d, yer), b: szYerKoy(z.b, d, yer), h, hg };
+    }
+    const szAnahtar = (metin, d) => { const m = String(metin || "").match(new RegExp('"([A-Za-z0-9_$]{1,60})"\\s*:\\s*"?' + rxKac(d) + '"?\\s*[,}\\]]')); return m ? m[1] : ""; };
+    const yolOzeti = u => { try { const x = new URL(u); return (x.pathname + (x.search ? "?" + [...x.searchParams.keys()].join("&") : "")).replace(/\d+/g, "#").slice(0, 120); } catch (e) { return ""; } };
+    let szSonOgrenme = "";
+    async function szOgren(z, v) {
+      const x = SZK.satir && SZK.satir.x; if (!x || !x.id) return;
+      if (!v) { try { const r = await (SZK.fo || fetch)(z.u, { credentials: "include" }); v = await szVeri(r.headers.get("content-type") || "", await r.arrayBuffer()); } catch (e) {} if (!v) return; z.pdf = v.tur; }
+      if (z.b === undefined && z.m !== "GET") { szSonOgrenme = "govde"; sozDurum("Panel sözleşme PDF'inin indiğini gördü ama Katip'in isteğini tekrarlayamıyor (form verisiyle gönderiliyor). Topluca indirme bu yüzden çalışmaz; bu mesajı Claude'a iletin: " + yolOzeti(z.u), true); return; }
+      const id = x.id; let kalip = null;
+      if (szIcinde(z.u, id) || szIcinde(z.b, id)) kalip = { adim: [szAdim(z, id, "{ID}")], tur: v.tur };
+      else {
+        // İki adımlı olabilir: önce sözleşme ID'siyle detay okunur, PDF o detaydaki başka bir numarayla iner.
+        const adaylar = [...new Set(((z.u || "") + " " + (z.b || "")).match(/[A-Za-z0-9_-]{4,}/g) || [])].filter(t => /\d/.test(t));
+        for (const o of SZK.son.slice().reverse()) {
+          if (o === z || !o.metin || o.b === undefined || !(szIcinde(o.u, id) || szIcinde(o.b, id))) continue;
+          for (const d of adaylar) { const k = szAnahtar(o.metin, d); if (k) { kalip = { adim: [szAdim(o, id, "{ID}"), Object.assign(szAdim(z, d, "{ARA}"), { anahtar: k })], tur: v.tur }; break; } }
+          if (kalip) break;
+        }
+      }
+      if (!kalip) { szSonOgrenme = "eslesmedi"; sozDurum("Panel sözleşme PDF'inin indiğini gördü ama bunu tablodaki Sözleşme ID'siyle eşleyemedi, bu yüzden topluca indiremiyor. Bu mesajı Claude'a iletin: " + yolOzeti(z.u), true); return; }
+      SZK.kalip = kalip; szSonOgrenme = "tamam";
+      const sakla = { tur: kalip.tur, adim: kalip.adim.map(a => ({ y: a.y, m: a.m, u: a.u, b: a.b, h: a.h, hAd: Object.keys(a.hg), anahtar: a.anahtar })) };
+      yaz(A_SZKALIP, tcGibi(JSON.stringify(sakla)) ? null : sakla);
+      sozDurum(`Panel sözleşme indirmeyi öğrendi. ${sozSec.length ? `Şimdi "Seçili sözleşmeleri indir"e basabilirsiniz (${sozSec.length} sözleşme).` : "Sözleşmeleri seçip \"Seçili sözleşmeleri indir\"e basabilirsiniz."}`);
+    }
+    SZK.dinle = (z, v) => { szOgren(z, v).catch(() => {}); };
+    async function szIstek(a, yer, deger) {
+      const r = s => s == null ? s : s.split(yer).join(deger);
+      const u = r(a.u), b = a.m === "GET" ? null : r(a.b), h = Object.assign({}, a.h || {}, a.hg || {});
+      if (a.y === "xhr") return await new Promise((ok, no) => {
+        const x = new XMLHttpRequest(); SZK.xo.call(x, a.m, u, true); x.withCredentials = true; x.responseType = "arraybuffer"; x.timeout = 60000;
+        for (const [k, v] of Object.entries(h)) try { SZK.xh.call(x, k, v); } catch (e) {}
+        x.onload = () => ok({ durum: x.status, tip: x.getResponseHeader("content-type") || "", govde: x.response });
+        x.onerror = () => no(new Error("bağlantı hatası")); x.ontimeout = () => no(new Error("60 saniyede yanıt gelmedi"));
+        SZK.xs.call(x, b);
+      });
+      const yanit = await (SZK.fo || fetch)(u, { method: a.m, body: b == null ? undefined : b, headers: h, credentials: "include" });
+      return { durum: yanit.status, tip: yanit.headers.get("content-type") || "", govde: await yanit.arrayBuffer() };
+    }
+    async function szPdfAl(k, id) {
+      let yer = "{ID}", deger = String(id), y;
+      for (let i = 0; i < k.adim.length; i++) {
+        const a = k.adim[i]; y = await szIstek(a, yer, deger);
+        if (y.durum === 401 || y.durum === 403) throw new Error("Katip izin vermedi (oturum bilgisi yenilenmeli)");
+        if (y.durum >= 400) throw new Error("Katip yanıtı " + y.durum);
+        if (i + 1 < k.adim.length) {
+          const nx = k.adim[i + 1], t = new TextDecoder().decode(y.govde);
+          const m = t.match(new RegExp('"' + rxKac(nx.anahtar) + '"\\s*:\\s*"?([^",}\\]]+)"?'));
+          if (!m) throw new Error("sözleşme detayında belge numarası bulunamadı"); yer = "{ARA}"; deger = m[1].trim();
+        }
+      }
+      const v = await szVeri(y.tip, y.govde); if (!v) throw new Error("Katip PDF yerine başka bir yanıt verdi");
+      if (v.tur === "pdf") return new Uint8Array(v.veri);
+      const s = atob(v.veri), out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out;
+    }
+    const SZ_OGRET = "İndirmeden önce paneli bir kez öğretin: Katip'te Devam Eden sekmesinde herhangi bir sözleşme satırına basıp detayını açın, PDF kendiliğinden insin. Panel bunu görünce \"öğrendi\" yazar; sonra bu tuşa tekrar basın.";
+    let szCalisiyor = false, szDur = false;
+    async function szIndir() {
+      if (szCalisiyor) return;
+      const tum = sozFirmalar(), sec = new Set(sozSec), is = [];
+      for (const f of tum) for (const x of f.l) if (sec.has(x.a)) is.push({ firma: f.firma, rol: x.rol, id: x.id, a: x.a });
+      if (!is.length) return sozDurum("Seçili sözleşme yok.", true);
+      if (!SZK.kalip) { const s = oku(A_SZKALIP); if (s && s.adim) SZK.kalip = { tur: s.tur, adim: s.adim.map(a => Object.assign({}, a, { hg: {} })) }; }
+      const k = SZK.kalip;
+      if (!k) return sozDurum(SZ_OGRET + (szSonOgrenme === "eslesmedi" || szSonOgrenme === "govde" ? "" : " Detayı açtığınız hâlde panel \"öğrendi\" demezse bunu Claude'a söyleyin."), true);
+      if (k.adim.some(a => (a.hAd || []).some(n => !(a.hg || {})[n]))) return sozDurum("Sayfa yenilendiği için Katip oturum bilgisi panelde yok. Devam Eden'de herhangi bir sözleşmenin detayını bir kez açın (PDF insin), sonra bu tuşa tekrar basın.", true);
+      szCalisiyor = true; szDur = false; const kullanilan = new Set(), sonuc = []; let ok = 0;
+      try {
+        for (let i = 0; i < is.length && !szDur; i++) {
+          const x = is[i]; let ad = sozDosyaAdi(x.firma, x.rol), n = 2; while (kullanilan.has(ad)) ad = `${sozDosyaAdi(x.firma, x.rol)} (${n++})`; kullanilan.add(ad);
+          sozDurum(`İniyor ${i + 1} / ${is.length}: ${ad}.pdf`);
+          try {
+            if (!x.id) throw new Error("Sözleşme ID'si okunmadı");
+            const pdf = await szPdfAl(k, x.id);
+            const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" })), el = document.createElement("a");
+            el.href = url; el.download = ad + ".pdf"; kok.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+            ok++; sonuc.push({ ad, ok: true });
+          } catch (e) {
+            sonuc.push({ ad, ok: false, n: String((e && e.message) || e) });
+            if (!ok) { sozDurum(`İlk sözleşme inmedi (${ad}: ${(e && e.message) || e}). Durdum; diğerlerini denemedim. Devam Eden'de bir sözleşmenin detayını yeniden açıp panele tekrar öğretin, sonra tekrar basın.`, true); return; }
+          }
+          await new Promise(r => setTimeout(r, 1200));
+        }
+        const hata = sonuc.filter(r => !r.ok);
+        sozDurum(`${ok} sözleşme indi${szDur ? ` (durduruldu, ${is.length - sonuc.length} sözleşmeye geçilmedi)` : ""}.` + (hata.length ? ` İnmeyen ${hata.length}: ${hata.map(r => `${r.ad} (${r.n})`).join("; ")}.` : ""), !!hata.length || szDur);
+      } finally { szCalisiyor = false; const d = $("szdur"); if (d) d.style.display = "none"; }
+    }
     function sozCiz() {
       const el = $("soz"); if (!el) return;
       const tum = sozFirmalar(), var_ = new Set(tum.flatMap(f => f.l.map(x => x.a)));
@@ -2829,7 +2994,8 @@
         <button class="d kir" data-k="szhepsi">Tümünü temizle</button>
         ${secF.map(g => `<div class="fk"><div class="f">${esc(g.f.firma || "Ünvan okunmadı")}</div>
           ${g.l.map(x => `<div class="r">${ROL_KISA[x.rol] || "?"} - ${esc(x.kisi)} <button class="d kir" data-szcik="${esc(x.a)}" title="Seçimden çıkar">✕</button></div>`).join("")}</div>`).join("")}
-        <button class="d ana" data-k="szindir">Seçili sözleşmeleri indir</button><button class="d" data-k="szexcel">Seçili listeyi Excel'e indir</button></div>`;
+        <button class="d ana" data-k="szindir">Seçili sözleşmeleri indir</button><button class="d kir" data-k="szdur" ${szCalisiyor ? "" : 'style="display:none"'}>Durdur</button><button class="d" data-k="szexcel">Seçili listeyi Excel'e indir</button>
+        <div class="not">Panel her sözleşmeyi "Firma adı - İGU.pdf" adıyla indirir; Katip'te hiçbir tuşa basmaz. İlk seferde Katip'te bir sözleşmenin detayını açıp panele indirmeyi bir kez gösterin. Tarayıcı "birden fazla dosya indirme" izni sorarsa İzin ver'e basın.</div></div>`;
       // Firma kartları
       const tumSay = tum.length;
       $("szliste").innerHTML = !tumSay ? `<div class="not">Okunmuş devam eden sözleşme yok. Katip › İSG Hizmet Sözleşmeleri'ni açıp menüdeki 5. satırla (Katip'i oku) Devam Eden sekmesini okuyun; firmalar burada listelenir. Onay bekleyen sözleşmeler bu listede yer almaz.</div>`
@@ -2843,7 +3009,8 @@
       const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
       on("szdaha", () => { sozGoster += 40; sozListe(); });
       on("szhepsi", () => { sozSec = []; sozKaydet(); sozDurum("Seçimler temizlendi."); sozListe(); });
-      on("szindir", () => sozDurum(`Katip'ten indirme adımı henüz hazır değil: Katip'te bir sözleşmenin nasıl indirildiği (satırdaki tuş) inceleniyor. Hazır olunca seçili ${sozSec.length} sözleşme "Firma adı - İGU" gibi adlarla inecek. Şimdilik seçili listeyi Excel'e indirebilirsiniz.`, true));
+      on("szindir", () => { if (szCalisiyor) return; const d = $("szdur"); szIndir(); if (d && szCalisiyor) d.style.display = ""; });
+      on("szdur", () => { szDur = true; sozDurum("Durduruluyor: sıradaki sözleşme inince durur."); });
       on("szexcel", async () => {
         try { sozDurum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook(), ws = wb.addWorksheet("Seçili Sözleşmeler");
           ws.addRow(["Firma", "Sicil no", "NACE kodu", "Görev", "Ad soyad", "Sözleşme başlangıç tarihi", "Sözleşme ID", "Dosya adı"]); ws.getRow(1).font = { bold: true };
@@ -2862,7 +3029,7 @@
     { const g = gezOku(); if (g) { git("oku"); ktDurum("Katip sayfayı yeniledi; okuma kaldığı yerden sürüyor…"); setTimeout(() => tumSayfalar(ktDurum, g), 1500); }
       else if (kAyar.is && IS_AD[kAyar.is]) git(kAyar.is); }
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
-      kapat: () => { gezDur = true; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
+      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
