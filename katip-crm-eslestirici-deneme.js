@@ -2307,7 +2307,7 @@
       ozt.degisti = degisti; return ozt;
     }
     const exceljsYukle = () => window.ExcelJS ? Promise.resolve(window.ExcelJS) : new Promise((ok, no) => {
-      const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
+      const sc = document.createElement("script"); sc.integrity = "sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz"; sc.crossOrigin = "anonymous"; sc.src = "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
       sc.onload = () => window.ExcelJS ? ok(window.ExcelJS) : no(new Error("Excel kütüphanesi yüklenemedi"));
       sc.onerror = () => no(new Error("Excel kütüphanesi yüklenemedi (Katip sayfası dış betiğe izin vermiyor olabilir)")); document.head.appendChild(sc);
     });
@@ -3830,8 +3830,9 @@
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
       kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; SZK.beOgren = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
+  if (location.protocol !== "https:") { alert("Katip–CRM Eşleştirici yalnızca güvenli (https) sayfada çalışır."); return; }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
-  if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
+  if (!/(^|\.)mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
 
   const KOK = (() => { try { const s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^/]*$/, "") : ""; } catch (e) { return ""; } })();
   // v0.14.2: önbellek artımlı ama hiçbir proje 2 günden eski kalmaz. Her okumada 1 günü geçenlerin en eski yarısı ve 2 günü geçenlerin
@@ -3889,12 +3890,13 @@
   const eskiMi = t => Date.now() - t > 864e5 ? " (1 günden eski, yenilemeniz önerilir)" : "";
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-  const scriptYukle = (src, kontrol) => new Promise(res => {
+  // Dış kütüphaneler sürümü sabit adresten ve bütünlük özetiyle (SRI) yüklenir: CDN'deki dosya değiştirilirse tarayıcı çalıştırmaz.
+  const scriptYukle = (src, kontrol, ozet) => new Promise(res => {
     if (kontrol()) return res(true);
-    const sc = document.createElement("script"); sc.src = src; sc.onload = () => res(!!kontrol()); sc.onerror = () => res(false); document.head.appendChild(sc);
+    const sc = document.createElement("script"); if (ozet) { sc.integrity = ozet; sc.crossOrigin = "anonymous"; } sc.src = src; sc.onload = () => res(!!kontrol()); sc.onerror = () => res(false); document.head.appendChild(sc);
   });
-  const xlsxHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js", () => window.XLSX);
-  const exceljsHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js", () => window.ExcelJS);
+  const xlsxHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js", () => window.XLSX, "sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw");
+  const exceljsHazir = () => scriptYukle("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js", () => window.ExcelJS, "sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz");
 
   // ---------- CRM okuma (dosya denetçisi ile aynı yöntem, yalnız okur) ----------
   const al = async (url, opt) => {

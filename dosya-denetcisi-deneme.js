@@ -7,7 +7,7 @@
 (() => {
   "use strict";
   if (window.__dosyaDenetcisi) { window.__dosyaDenetcisi.goster(); return; }
-  if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("CRM Dosya Denetçisi yalnızca MyBasicCRM içinde çalışır."); return; }
+  if (!/(^|\.)mybasiccrm\.com$/.test(location.hostname) || location.protocol !== "https:") { alert("CRM Dosya Denetçisi yalnızca MyBasicCRM içinde çalışır."); return; }
 
   const SURUM = "1.0-deneme";
   const ESZAMANLI = 4;                 // aynı anda açılan proje sayısı
@@ -134,8 +134,8 @@
   let pdfjsHazir = null, pdfjsYok = false;
   function pdfjsYukle() {
     if (window.pdfjsLib) return Promise.resolve(true); if (pdfjsHazir) return pdfjsHazir;
-    pdfjsHazir = new Promise(res => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-      sc.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; res(true); } catch (e) { res(false); } };
+    pdfjsHazir = new Promise(res => { const sc = document.createElement("script"); sc.integrity = "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e"; sc.crossOrigin = "anonymous"; sc.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+      sc.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"; res(true); } catch (e) { res(false); } };
       sc.onerror = () => res(false); document.head.appendChild(sc); });
     return pdfjsHazir.then(v => { if (!v) pdfjsYok = true; return v; });
   }
@@ -359,7 +359,7 @@
   }
 
   function csvIndir() {
-    const c = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const c = v => { let t = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; }; // Excel'de formül olarak çalışmasın
     const b = ["Öncelik", "Bulgu", "Proje", "Proje No", "Müşteri", "Atanan Uzman", "Atanan Doktor", "Durum Alanı", "CRM Durumu", "Eşleşen Evrak", "Not", "Bağlantı"];
     const rows = satirlar.slice().sort((a, b) => a.oncelik - b.oncelik || a.uzman.localeCompare(b.uzman, "tr"))
       .map(s => [s.oncelik, s.tur, s.proje, "S" + s.pid, s.musteri, s.uzman, s.doktor, s.etiket, s.durum, s.evrak, s.not,
