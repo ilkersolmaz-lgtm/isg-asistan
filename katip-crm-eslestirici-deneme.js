@@ -2911,6 +2911,20 @@
       fBulBirles(no, bulOzet(rs.body || {}));
       if (acikIs === "plan") planCiz();
     }
+    // Ad/değer çifti olan bir nesnede hangi anahtarın ad, hangisinin değer olduğu. Gerçek Katip son sayfası (İlker'in izleme özeti, 14:16):
+    // {bsnInterPrtcptId, bsnInterPrtcptName ("İşyeri"), …, bsnInterPrtcptInfoCharName ("UNVAN"), bsnInterPrtcptInfoCharValue}. Önceden ilk
+    // "…Name" anahtarı (katılımcı adı) alındığı için hiçbir alan tanınmıyordu; önce "…CharName", sonra "…Label", sonra "…Name/Title" seçilir.
+    function adDeger(x, baslik) {
+      const ks = Object.keys(x);
+      const ak = ks.find(k => /charname$/i.test(k)) || ks.find(k => /label$/i.test(k)) || ks.find(k => (baslik ? /(name|title)$/i : /name$/i).test(k));
+      const dk = ks.find(k => /(capturedvalue|charvalue)$/i.test(k)) || ks.find(k => /value$/i.test(k));
+      return [ak, dk];
+    }
+    // Katip son sayfasının alan listesi (bsnInterFlowInscPrtcptArgmntInfoList): önceki sayfalarda boş, son sayfada dolu (gerçek akışta 24 alan).
+    function sonSayfaListe(b) {
+      const l = []; for (const x of [b && b.currentPage].concat((b && b.flowInstances) || [])) { const a = x && x.bsnInterFlowInscPrtcptArgmntInfoList; if (Array.isArray(a) && a.length) { l.push(...a); if (x === b.currentPage) break; } }
+      return l;
+    }
     function bulOzet(b) {
       const o = { a: typeof b.title === "string" ? b.title.trim() : "", cal: null, teh: "", nace: "" };
       const al = (ad, v) => { const n = norm(String(ad || "")); if (v == null || typeof v === "object" || v === "") return;
@@ -2919,7 +2933,7 @@
         else if (!o.nace && /nace/.test(n)) o.nace = String(v).trim();
         else if (!o.a && /(unvan|isyeri ad|firma ad)/.test(n) && typeof v === "string") o.a = v.trim(); };
       (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
-        const ak = Object.keys(x).find(k => /(charname|label|name)$/i.test(k)), dk = Object.keys(x).find(k => /(charvalue|value)$/i.test(k));
+        const [ak, dk] = adDeger(x, false);
         if (ak && dk && typeof x[ak] === "string") al(x[ak], x[dk]);
         for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else al(k, v); } })(b);
       return o;
@@ -2928,7 +2942,9 @@
     // (Bul ve T.C. sonrası) görünür. Panel başvuru açmaz; İlker kendi atama akışında o sayfaya geldiğinde, Katip'in o sayfa için zaten
     // gönderdiği yanıttan çalışan sayısı, tehlike sınıfı ve kayıtlı uzman/hekim/DSP süresini okuyup karta yazar. Hiçbir tuşa basmaz, kaydetmez.
     // T.C. ve kişi adı saklanmaz. Süre 0'dan büyükse o görevde atama var, 0 ise yok.
-    let akSicil = null, sayfaS = null, sayfaUrl = "", sonBakilan = null;
+    let akSicil = null, sayfaS = null, sayfaUrl = "", sonBakilan = null, alanIz = "";
+    // Son sayfa geldi ama çalışan/tehlike/süre tanınmadıysa, sayfadaki alanların yalnız adları (değerleri değil) durum satırında gösterilir.
+    const alanAdlari = l => [...new Set(l.map(x => x && x.bsnInterPrtcptInfoCharName).filter(a => typeof a === "string" && a.trim()).map(a => a.trim()))].join(", ").slice(0, 900);
     // Kart temizliği (İlker, 12 Aralık 11:18): başvuru sayfasına bakılan firmanın kartı, İlker o sayfadan çıkınca (adres değişince,
     // yeni bir başvuru ya da başka bir sicille Bul görülünce) listeden kalkar. Planda ataması olan firma kalır. Son bakılan firmanın
     // bilgileri "Son bakılan" kutusunda kopyalanabilir kalır (yalnız bellekte, kaydedilmez).
@@ -2943,14 +2959,14 @@
     function sureOzet(b) {
       const ks = {}; const al = (ad, v) => { if (v == null || typeof v === "object" || v === "") return; const n = norm(String(ad || ""));
         if (!/(sure|dakika)/.test(n) || /sozlesme suresi|gecerlilik/.test(n)) return;
-        const r = /(dsp|diger saglik)/.test(n) ? "dsp" : /(hekim|doktor|\bih\b)/.test(n) ? "ih" : /(uzman|\bigu\b|is guvenligi)/.test(n) ? "igu" : "";
-        const d = String(v).trim(); if (!r || !/^\d{1,5}$/.test(d)) return; const x = parseInt(d, 10);
+        const r = /(dsp|diger saglik)/.test(n) ? "dsp" : /(hekim|doktor|\bih\b)/.test(n) ? "ih" : /(uzman|\bigu\b|\bisg\b|is guvenligi)/.test(n) ? "igu" : "";
+        const m = String(v).trim().match(/^(\d{1,5})(?:[.,]0+)?(?:\s*(?:dk|dakika))?$/i); if (!r || !m) return; const x = parseInt(m[1], 10);
         // Katip'in kendi rakamları (İlker, 11:11): "Devam eden toplam İGU süresi" (mevcut atama), "Atanması gereken asgari kısmi süreli İGU süresi", "Genel toplam İGU süresi"
         if (/(asgari|atanmasi gereken)/.test(n)) { ks.asg = ks.asg || {}; if (ks.asg[r] == null) ks.asg[r] = x; }
         else if (/genel toplam/.test(n)) { ks.gen = ks.gen || {}; if (ks.gen[r] == null) ks.gen[r] = x; }
         else if (/devam/.test(n) || ks[r] == null) ks[r] = x; };
       (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
-        const ak = Object.keys(x).find(k => /(charname|label|name|title)$/i.test(k)), dk = Object.keys(x).find(k => /(capturedvalue|charvalue|value)$/i.test(k));
+        const [ak, dk] = adDeger(x, true);
         if (ak && dk && typeof x[ak] === "string") al(x[ak], x[dk]);
         for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else al(k, v); } })(b);
       return ks;
@@ -2974,7 +2990,8 @@
     }
     function sayfaYaz(sicil, b) {
       const o = bulOzet(b || {}), ks = sureOzet(b || {});
-      if (o.cal == null && !o.teh && !Object.keys(ks).length) return false;
+      if (o.cal == null && !o.teh && !Object.keys(ks).length) { const l = sonSayfaListe(b || {}); if (l.length) alanIz = alanAdlari(l); return false; }
+      alanIz = "";
       const f = fBul[sicil] || { a: "", cal: null, teh: "", nace: "" };
       if (o.cal != null) f.cal = o.cal; if (o.teh) f.teh = o.teh; if (o.nace && !f.nace) f.nace = o.nace; if (o.a && !f.a) f.a = o.a;
       if (Object.keys(ks).length) { const e = f.ks || {}; f.ks = Object.assign({}, e, ks, { asg: Object.assign({}, e.asg, ks.asg), gen: Object.assign({}, e.gen, ks.gen) }); }
@@ -3101,7 +3118,7 @@
         <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
         ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'deki panelde "CRM projelerini oku", sonra "Katip için listeyi kopyala"ya basın (rapor gerekmez) ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
-        <div class="not ${okKalip.ozel || okKalip.kamu || atKalip.igu || atKalip.ih ? "ok" : ""}">Son sayfaya gitme: ${okKalip.ozel || atKalip.igu || atKalip.ih || atKalip.dsp ? "öğrenildi" + (okKalip.ozel ? " (" + ktSaat(okKalip.ozel.t) + ")" : "") : "öğrenilmedi"}${okKalip.kamu ? " · kamu işyeri: öğrenildi" : ""} ${!(okKalip.ozel || atKalip.igu || atKalip.ih || atKalip.dsp) && okIz ? " (" + esc(okIz) + ")" : ""} · Taslak silme: ${silKalip ? "öğrenildi (" + ktSaat(silKalip.t) + ")" : "öğrenilmedi" + (silAday ? " (taslağa ait görülen son istek: " + esc(silAday) + ")" : "")}${depoHata ? ` <span class="uy">${esc(depoHata)}</span>` : ""}</div>
+        <div class="not ${okKalip.ozel || okKalip.kamu || atKalip.igu || atKalip.ih ? "ok" : ""}">Son sayfaya gitme: ${okKalip.ozel || atKalip.igu || atKalip.ih || atKalip.dsp ? "öğrenildi" + (okKalip.ozel ? " (" + ktSaat(okKalip.ozel.t) + ")" : "") : "öğrenilmedi"}${okKalip.kamu ? " · kamu işyeri: öğrenildi" : ""} ${!(okKalip.ozel || atKalip.igu || atKalip.ih || atKalip.dsp) && okIz ? " (" + esc(okIz) + ")" : ""} · Taslak silme: ${silKalip ? "öğrenildi (" + ktSaat(silKalip.t) + ")" : "öğrenilmedi" + (silAday ? " (taslağa ait görülen son istek: " + esc(silAday) + ")" : "")}${depoHata ? ` <span class="uy">${esc(depoHata)}</span>` : ""}${alanIz ? ` <span class="uy">Son sayfa alanları tanınmadı: ${esc(alanIz)}</span>` : ""}</div>
         ${atKayitA && atKayitA.adim.some(a => a.tur === "rol" && atTur(a.rq.body.rowId)) && atKayitA.adim.some(a => a.tur === "rol" && tcDogru(String(a.rq.body.rowId))) && atKayitA.adim.some(a => a.tur === "upd") ? `<button class="d ana" data-k="pogren">Şu an son sayfadayım: adımları öğren</button><div class="not">Katip'te çalışan sayısının göründüğü sayfaya geldiyseniz basın (kaydetmeden). Panel buraya kadar gördüğü İleri adımlarını öğrenir; kaydetme adımını hiç öğrenmez.</div>` : ""}
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
@@ -3659,7 +3676,8 @@
     let okKalip = oku(A_OKKALIP) || {}, silKalip = oku(A_SILKALIP) || null, okCalisiyor = false, okIz = "";
     const acikTaslak = new Set(), okMesaj = {}; let silAday = ""; // bu sekmede açıldığı görülen başvuru numaraları (silme adımını tanımak için), yalnız bellekte
     // Kartın okuduğu bilgilerden biri (çalışan sayısı, tehlike sınıfı ya da bir süre) bu yanıtta var mı: sayfaYaz ile aynı ölçüt.
-    function sayfaVeriVar(b) { b = b || {}; const o = bulOzet(b), ks = sureOzet(b); return o.cal != null || !!o.teh || Object.keys(ks).length > 0; }
+    // Gerçek Katip (izleme özeti 14:16): son sayfa, alan listesi (bsnInterFlowInscPrtcptArgmntInfoList) dolu gelen ilk sayfadır.
+    function sayfaVeriVar(b) { b = b || {}; if (sonSayfaListe(b).length) return true; const o = bulOzet(b), ks = sureOzet(b); return o.cal != null || !!o.teh || Object.keys(ks).length > 0; }
     // zorla: İlker son sayfadayken paneldeki "Bu son sayfa: öğren"e bastı (İlker 14:12, gerçek Katip'te son sayfa yanıttan tanınmadı).
     function okKalipDene(A, zorla) {
       const sonA = A[A.length - 1];
@@ -3746,7 +3764,7 @@
       try {
         const yan = await atYap({ sicil, kisi, rol: k.rol || "igu", mevcutOnay: true }, k, yarim, { oku: true });
         let ok = false; for (const j of yan) if (j && j.body && sayfaYaz(sicil, j.body)) ok = true;
-        if (!ok) hata = "Son sayfada çalışan sayısı ve süreler bulunamadı";
+        if (!ok) hata = "Son sayfada çalışan sayısı ve süreler bulunamadı" + (alanIz ? ` (sayfadaki alanlar: ${alanIz})` : "");
       } catch (e) { hata = (e && e.message) || String(e); }
       if (yarim.id != null) {
         try { silHata = await taslakSil(yarim.id); } catch (e) { silHata = (e && e.message) || String(e); }
