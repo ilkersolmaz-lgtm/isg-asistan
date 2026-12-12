@@ -2898,6 +2898,7 @@
       const is = l.filter(s => atTur(s) && !fBul[s]);
       if (!is.length) return;
       if (!SZK.beGoruldu) return planDurum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra kartlardaki \"Katip'te bul\"a basın.", true);
+      if (!is.some(s => bulKalip[atTur(s)])) try { kayittanOgren(); } catch (e) { /* */ }
       if (!is.some(s => bulKalip[atTur(s)])) return planDurum(`Panel Katip'te firma bulmayı henüz öğrenmedi. Panel açıkken Katip'te yeni atama ekranında bir ${is.some(s => atTur(s) === "kamu") && !is.some(s => atTur(s) === "ozel") ? "DETSİS" : "sicil"} numarası yazıp işyeri "Bul"a bir kez basın; sonra kartlardaki "Katip'te bul"a basın.`, true);
       bulCalisiyor = true; let ok = 0; const hata = [];
       try {
@@ -3642,6 +3643,24 @@
       const el = $("plan"); if (el) el.querySelectorAll("[data-atmev]").forEach(c => c.onchange = () => { const x = plan.find(p => p.sicil + "|" + p.rol === c.getAttribute("data-atmev")); if (x) { x.mevcutOnay = c.checked; planKaydet(); planCiz(); } });
       if (atMesajS[0]) atMesaj(atMesajS[0], atMesajS[1]);
     }
+    // Bu sabah İlker'in elle yaptığı akışı izleyen sayfa kaydı (window.__cap / __cap2) varsa, panel o kayıttan da öğrenir:
+    // işyeri "Bul" sorgusu ve elle atamanın adımları, panel o sırada açıkmış gibi işlenir. Kayıt değiştirilmez, Katip'e istek gitmez.
+    function kayittanOgren() {
+      const kay = [window.__cap, window.__cap2].filter(x => x && typeof x === "object"); if (!kay.length || !SZK.beOgren) return 0;
+      const metin = v => v == null ? null : typeof v === "string" ? v : (() => { try { return JSON.stringify(v); } catch (e) { return null; } })();
+      const al = (e, adlar) => { for (const a of adlar) if (e[a] != null) return e[a]; return null; };
+      const girdi = [], gor = new Set();
+      (function g(x, d) { if (!x || typeof x !== "object" || d > 6) return; if (Array.isArray(x)) return x.forEach(y => g(y, d + 1));
+        let u = al(x, ["url", "u", "yol", "path", "adres", "href"]);
+        if (typeof u !== "string" || !/\/be\//.test(u)) u = Object.values(x).find(v => typeof v === "string" && /^(https?:\/\/[^\s]+)?\/be\/[^\s]*$/.test(v));
+        if (u) { const b = metin(al(x, ["body", "b", "req", "request", "reqBody", "govde", "istek", "data", "payload"])), t = metin(al(x, ["resp", "response", "res", "text", "responseText", "t", "yanit", "cevap", "rs"]));
+          const k = u + "\u0001" + b + "\u0001" + t; if (b && t && !gor.has(k)) { gor.add(k); girdi.push({ u, b, t, z: Number(al(x, ["ts", "time", "zaman", "at"])) || 0 }); } return; }
+        Object.values(x).forEach(y => g(y, d + 1)); })(kay, 0);
+      if (girdi.some(e => e.z)) girdi.sort((a, b) => a.z - b.z);
+      const kok = SZK.beKok || location.origin; let n = 0;
+      for (const e of girdi) { let u; try { u = new URL(e.u, kok).href; } catch (x) { continue; } if (!izAyniSite(u)) continue; try { SZK.beOgren(u, e.b, e.t); n++; } catch (x) { /* */ } }
+      return n;
+    }
     SZK.beOgren = (u, b, t) => {
       let yol; try { yol = new URL(u).pathname; } catch (e) { return; }
       if (atKayit(yol, b, t)) return;
@@ -3665,6 +3684,7 @@
       ggListe.push({ yol, t: Date.now(), l: l.slice(0, 2000) }); while (ggListe.length > 60) ggListe.shift();
       if (ggEsle() && acikIs === "gunc") ggCiz();
     };
+    try { kayittanOgren(); } catch (e) { /* */ }
     function beIstek(yol, govde) {
       const h = Object.assign({}, SZK.beH || {});
       for (const k of Object.keys(h)) if (/^content-(type|length)$/i.test(k)) delete h[k];
