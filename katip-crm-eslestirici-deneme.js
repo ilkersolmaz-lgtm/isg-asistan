@@ -2677,10 +2677,10 @@
       durum(`Katip'ten okundu: ${ps.length} personel sözleşmesi (${ps.filter(p => p.durum === "devam").length} devam eden), ${hs.length} hizmet sözleşmesi (${hs.filter(h => h.dur === "devam").length} devam, ${hs.filter(h => h.dur !== "devam").length} onay bekleyen). Taslak ve başarısız başvurular kalan süreden düşülmedi.`);
     }
     // ---------- Personel sözleşmeleri: Excel listesi ve toplu PDF (İlker, 12 Aralık 07:36–07:37) ----------
-    // Excel: Katip'in kendi dışa aktarımı (report/exportlist → report/downloadxlsx). PDF: Katip'in kendi detay raporu
+    // Excel: panel kendisi yazar, "Listeyi Katip'ten oku" ile okunan satırlardan (personel-sozlesmesi-surec/ongoing, 100'erli sayfa).
+    // Katip'te personel listesi için "tümünü indir" düğmesi yok (İlker, 12 Aralık 08:37); Katip'in dışa aktarım ucuna dayanılmaz. PDF: Katip'in kendi detay raporu
     // (report/exportdetail, reportSource PERSONEL_SOZLESME_SURECLERI_DETAY, id = listedeki sozlesmeId → report/downloadpdf).
     // Dosya adı "Ad Soyad - İGU.pdf" (İH, DSP), İlker 07:37. Yalnız okur; Katip'te hiçbir şeyi değiştirmez.
-    const PS_EXP_DEVAM = { reportSource: "ISG_PERSONEL_SOZLESME_SURECI_DISA_AKTAR", reportQuery: { sortOrder: "DESC", pageIndex: 0, pageSize: 100, filters: [], sortColumn: "sozlesmeId" } };
     let psSec = [], psKapsam = "devam", psAra = "", psCalisiyor = false, psDurS = false, psMesaj = ["", false];
     async function beDosya(yol, dosya, tip) {
       const h = Object.assign({}, SZK.beH || {}); for (const k of Object.keys(h)) if (/^content-(type|length)$/i.test(k)) delete h[k];
@@ -2696,13 +2696,19 @@
     const raporDosyasi = y => y && y.j && y.j.responseStatus === "SUCCESS" ? (typeof y.j.body === "string" ? y.j.body : y.j.body && (y.j.body.filePath || y.j.body.fileName) || "") : "";
     const disaIndir = (veri, tip, ad) => { const url = URL.createObjectURL(new Blob([veri], { type: tip })), el = document.createElement("a");
       el.href = url; el.download = ad; kok.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); };
-    async function katipExcel(govde, ad) {
-      const y = await beIstek("/be/report/exportlist", Object.assign({ type: "xlsx" }, govde));
-      if (y.durum === 401 || y.durum === 403) throw new Error("Katip izin vermedi (oturum bilgisi yenilenmeli)");
-      const dosya = raporDosyasi(y); if (!dosya) throw new Error("Katip Excel'i oluşturmadı" + (y.j ? ": " + ggMesajlar(y.j).join(" ") : ""));
-      const g = await beDosya("/be/report/downloadxlsx", dosya), b = new Uint8Array(g, 0, Math.min(2, g.byteLength));
-      if (!(b[0] === 0x50 && b[1] === 0x4B)) throw new Error("Katip Excel yerine başka bir yanıt verdi");
-      disaIndir(g, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ad);
+    async function psExcel(l) {
+      const EJ = await exceljsYukle(), wb = new EJ.Workbook(), ws = wb.addWorksheet("Personel sözleşmeleri");
+      const BAS = ["Sözleşme ID", "Ad Soyad", "Görev", "Sınıf", "Sertifika no", "Vize bitiş", "Sözleşme süresi (dk)", "Başlangıç", "Durum"];
+      ws.addRow(BAS).font = { bold: true };
+      const RENK = { sari: "FFFFFF00", kirmizi: "FFFF4D4D" }, DUR = { devam: "Devam ediyor", bekliyor: "Onay bekliyor", sonlanmis: "Sonlanmış", iptal: "İptal / başarısız" };
+      for (const p of l) {
+        const r = ws.addRow([p.id || "", p.kisi || "", ROL_KISA[p.rol] || "", p.sinif || "", p.sertNo || "", p.vize || "", Number(p.sure) || 0, p.bas || "", DUR[p.durum] || ""]);
+        const v = vizeRenk(p.vize); if (RENK[v]) for (const c of [2, 6]) r.getCell(c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: RENK[v] } };
+      }
+      ws.addRow([]); ws.addRow(["Vize: bitmesine 1 ay ya da daha az kalanlar sarı, bitmiş olanlar kırmızı. T.C. kimlik numarası bu listede yok."]);
+      ws.columns.forEach((c, i) => c.width = [12, 28, 8, 7, 16, 12, 12, 12, 16][i] || 12);
+      ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: BAS.length } };
+      await ktIndir(`Personel_Sozlesmeleri_${psKapsam === "tum" ? "Tum" : "Devam"}_${ktGun()}.xlsx`, wb);
     }
     const psDosyaAdi = x => `${String(x.kisi || "Personel").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 150)} - ${ROL_KISA[x.rol] || "Sözleşme"}`;
     const psDurum = (m, uy) => { psMesaj = [m, !!uy]; const d = $("pszmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
@@ -2743,7 +2749,7 @@
           <label><input type="radio" name="pskap" data-pskap="tum" ${psKapsam === "tum" ? "checked" : ""}> Listedeki tüm sözleşmeler (onay bekleyenler dahil)</label></div>
         ${tumNot}
         <button class="d" data-k="psoku">Listeyi Katip'ten oku</button>
-        <button class="d" data-k="psexcel" title="Katip'in kendi dışa aktarımı: personel sözleşme listesinin tamamı">Personel sözleşmeleri listesini Excel indir</button>
+        <button class="d" data-k="psexcel" title="Panel, Katip'ten okunan listeyi yukarıdaki seçime göre Excel'e yazar">Personel sözleşmeleri listesini Excel indir</button>
         <input data-k="psara" placeholder="Ad soyad ile ara..." value="${esc(psAra)}">
         <div class="not">${l0.length} sözleşme${l.length !== l0.length ? `, ${l.length} tanesi aramaya uyuyor` : ""} · ${psSec.length} seçili</div>
         <button class="d" data-k="pstumu">${k.length ? "Gösterilenleri seç" : "Tümünü seç"}</button><button class="d kir" data-k="pstemiz">Seçimi temizle</button>
@@ -2758,8 +2764,9 @@
       on("psoku", async () => {
         if (await psApiOku(psDurum, true)) psDurum(`Katip'ten ${Object.keys(kt.ps).length} personel sözleşmesi okundu.`); psCiz(); });
       on("psexcel", async () => {
-        if (!SZK.beGoruldu) return psDurum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra tekrar basın.", true);
-        try { psDurum("Katip Excel'i hazırlıyor…"); await katipExcel(PS_EXP_DEVAM, `Personel_Sozlesmeleri_${ktGun()}.xlsx`); psDurum("Excel indi."); }
+        const l = psListesi().map(x => Object.values(kt.ps).find(p => p.id === x.id) || x);
+        if (!l.length) return psDurum("Liste boş: önce \"Listeyi Katip'ten oku\"ya basın.", true);
+        try { psDurum("Excel hazırlanıyor…"); await psExcel(l); psDurum(`Excel indi: ${l.length} sözleşme.`); }
         catch (e) { psDurum(e.message, true); } });
       on("pstumu", () => { for (const x of l) if (!psSec.includes(String(x.id))) psSec.push(String(x.id)); psCiz(); });
       on("pstemiz", () => { psSec = []; psCiz(); });
