@@ -2994,6 +2994,8 @@
         // Renkler DUR_STIL'de (İlker, 11 Aralık 23:11): onaylanmış atama yeşil kutu, onay bekleyen turuncu kutu.
         const mevcutHtml = x.mevcut.length ? `${x.mevcut.every(m => m.dur === "devam") ? "✅" : "⏳"} ${x.mevcut.map(m => `<b>${esc(m.kisi)}</b> <span class="n" style="${DUR_STIL[m.dur] || DUR_STIL.bek}">${DUR_AD[m.dur] || DUR_AD.bek}</span>`).join(", ")}` : "";
         // CRM bu görevde atama bekliyorsa (hızlı atama, İlker 12 Aralık 07:38) kayıtlı atama varken de kişi seçilebilir; uyarı görünür, onay ekranında ayrıca işaretlenir.
+        // Çalışan sayısı 0 (İlker, 12 Aralık 10:21): "işleme devam edilmez" — kişi seçilemez, sicil ve Katip kaydı kontrol edilmeli.
+        if (f.calisan === 0 && !p) return `<div class="rk yok">${bas} <span class="uy">Çalışan sayısı 0: atama yapılmaz. Sicil numarasını ve işyerinin Katip kaydını kontrol edin.</span></div>`;
         if (x.mevcut.length && (!f.crm || x.crmBeklemez) && !p) return `<div class="rk ${x.mevcut.every(m => m.dur === "devam") ? "var" : "bkl"}">${bas} ${mevcutHtml}<div class="not">Bu görevde zaten atama var.</div></div>`;
         if (r === "dsp" && x.dspDurum !== "gerekli" && !p) return `<div class="rk yok">${bas} ${x.dspDurum === "gerekmez" ? "DSP ataması gerekli değil (yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir)." : "Tehlike sınıfı ya da çalışan sayısı bilinmiyor; DSP gerekip gerekmediği hesaplanamadı."}</div>`;
         if (x.crmBeklemez && !p) return `<div class="rk yok">${bas} CRM'e göre bu görevde atama beklenmiyor (hizmet alınmıyor ya da gerekmez).</div>`;
@@ -3550,6 +3552,7 @@
       if (!AT_ACIK.includes(x.rol)) return { ok: false, neden: `${ROL_KISA[x.rol]} ataması panelde şimdilik kapalı; Katip'te elle yapın.` };
       if (!atTur(x.sicil)) return { ok: false, neden: "Eksik/hatalı numara, kontrol edin: ne 26 haneli SGK sicil ne 8 haneli DETSİS." };
       if (!atKalip[atAnah(x.rol, x.sicil)]) return { ok: false, neden: `Panel ${ROL_KISA[x.rol]}${atTur(x.sicil) === "kamu" ? " (kamu işyeri)" : ""} atamasının adımlarını henüz öğrenmedi (aşağıdaki nota bakın).` };
+      if (firmaBilgi(x.sicil).calisan === 0) return { ok: false, neden: "Çalışan sayısı 0: atama yapılmaz; sicil ve Katip kaydı kontrol edilmeli." };
       if (atMevcut(x).length && !x.mevcutOnay) return { ok: false, neden: "Bu işyerinde bu görevde kayıtlı atama var; göndermek için kutuyu işaretleyin.", mevcut: true };
       if (!atTcBul(x.kisi)) return { ok: false, neden: "Kişinin T.C.'si okunmadı: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okutun." };
       return { ok: true };
