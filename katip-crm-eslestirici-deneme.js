@@ -3594,19 +3594,25 @@
       if (!rq || !rq.body || !rs) return true;
       try { akisOku(tur, rq, rs); } catch (e) { /* */ }
       if (tur === "rol") try { bulOgren(yol, rq, rs); } catch (e) { /* */ }
-      if (tur === "submit") { atKayitA = rq.body.operationType === "ADD" ? { adim: [], t: Date.now() } : null; if (atKayitA && !okKalip[atTur("")]) okIz = "başvuru açıldı, adımlar izleniyor"; }
+      if (tur === "submit") { atKayitA = rq.body.operationType === "ADD" ? { adim: [], t: Date.now(), iz: [] } : null; if (atKayitA) okIz = "başvuru açıldı, adımlar izleniyor"; }
       if (!atKayitA) return true;
-      const A = atKayitA.adim;
+      const A = atKayitA.adim, izE = m => { if (atKayitA.iz.length < 40) atKayitA.iz.push(m); };
       if (tur === "rol") { // aynı katılımcı için "Bul" yeniden basıldıysa son hali geçerli
         const i = A.findIndex((a, j) => a.tur === "rol" && a.rq.body.bsnInterPrtcptId === rq.body.bsnInterPrtcptId && !A.slice(j + 1).some(x => x.tur !== "rol"));
         if (i >= 0) A.splice(i, 1);
-        A.push({ tur, yol, rq, rs }); return true; }
+        A.push({ tur, yol, rq, rs }); izE(atTur(rq.body.rowId) ? "işyeri Bul" : tcDogru(String(rq.body.rowId)) ? "T.C. Bul" : "Bul"); return true; }
       const son = tur === "upd" && atKarakter(rq, AT_SURE).length > 0;
-      if (tur !== "submit" && !son && !(rs.responseStatus === "SUCCESS")) return true; // geçersiz İleri: kaydedilmez, İlker düzeltip tekrar basar
+      // Gerçek Katip (12 Aralık 14:04): son sayfaya giden İleri isteği de süre alanını taşıyabiliyor ya da yanıt SUCCESS dışında bir durumla
+      // gelebiliyor; o yüzden yanıtında çalışan sayısı / süreler görünen İleri her durumda kaydedilir ve okuma adımı ondan öğrenilir.
+      const veri = tur === "upd" && (() => { const b = rs.body || {}, o = bulOzet(b), ks = sureOzet(b); return o.cal != null || !!(ks.asg && Object.keys(ks.asg).length); })();
+      const kod = tur === "upd" ? String(atAl(rq, ["body", "operation", "businessInteractionPageOperationShortCode"]) || "") : "";
+      if (tur !== "submit" && !son && !veri && !(rs.responseStatus === "SUCCESS")) { izE(`İleri (Katip kabul etmedi: ${rs.responseStatus || "?"})`); return true; } // geçersiz İleri: kaydedilmez
       A.push({ tur, yol, rq, rs });
-      if (tur === "upd" && !son && rs.responseStatus === "SUCCESS") try { okKalipDene(A); } catch (e) { /* */ }
+      izE(tur === "submit" ? "başvuru" : `İleri${kod && kod !== "NEXT" ? " (" + kod + ")" : ""}${veri ? " → çalışan/süre görüldü" : ""}`);
+      if (tur === "upd" && !atKayitA.okTamam) try { if (okKalipDene(A)) atKayitA.okTamam = true; } catch (e) { okIz = "öğrenilemedi: " + e.message; }
       if (A.length > 30) atKayitA = null;
-      else if (son) { try { atKalipKaydet(A); } catch (e) { atMesaj("Elle yapılan atamanın adımları öğrenilemedi: " + e.message, true); } atKayitA = null; }
+      else if (son) { try { atKalipKaydet(A); atKayitA = null; } catch (e) { if (atBasari(rs)) { atMesaj("Elle yapılan atamanın adımları öğrenilemedi: " + e.message, true); atKayitA = null; } /* süre alanı boş bir İleri: okuma için izlemeye devam */ } }
+      if (acikIs === "plan" && !(okKalip.ozel || okKalip.kamu)) try { planCiz(); } catch (e) { /* */ }
       return true;
     }
     function atKalipKaydet(A) {
@@ -3651,9 +3657,12 @@
     const acikTaslak = new Set(), okMesaj = {}; let silAday = ""; // bu sekmede açıldığı görülen başvuru numaraları (silme adımını tanımak için), yalnız bellekte
     function okKalipDene(A) {
       const sonA = A[A.length - 1], b = (sonA.rs && sonA.rs.body) || {}, o = bulOzet(b), ks = sureOzet(b);
-      if (o.cal == null && !(ks.asg && Object.keys(ks.asg).length)) { okIz = `başvuru izleniyor (${A.length} adım)`; return; }
+      const izS = () => (atKayitA && atKayitA.iz ? atKayitA.iz.join(" › ") : A.length + " adım");
+      if (o.cal == null && !(ks.asg && Object.keys(ks.asg).length)) { okIz = `başvuru izleniyor: ${izS()}`; return false; }
       const roller = A.filter(a => a.tur === "rol"), sic = roller.find(a => atTur(a.rq.body.rowId)), kis = roller.find(a => tcDogru(String(a.rq.body.rowId)));
-      if (A[0].tur !== "submit" || !sic || !kis) { okIz = `son sayfa görüldü ama ${!sic ? "işyeri Bul" : "T.C. Bul"} adımı kaydedilmedi; panel açıkken atama ekranını baştan açıp tekrar deneyin`; if (acikIs === "plan") planCiz(); return; }
+      if (A[0].tur !== "submit" || !sic || !kis) { okIz = `son sayfa görüldü ama ${!sic ? "işyeri Bul" : "T.C. Bul"} adımı kaydedilmedi (${izS()}); panel açıkken atama ekranını baştan açıp tekrar deneyin`; if (acikIs === "plan") planCiz(); return false; }
+      const kodlar = A.filter(a => a.tur === "upd").map(a => String(atAl(a.rq, ["body", "operation", "businessInteractionPageOperationShortCode"]) || "NEXT"));
+      if (kodlar.some(c => c !== "NEXT")) { okIz = `son sayfa görüldü ama akışta İleri dışında bir tuş var (${kodlar.filter(c => c !== "NEXT").join(", ")}); panel yalnız İleri adımlarını tekrarlar`; return false; }
       const sicil = String(sic.rq.body.rowId), tc = String(kis.rq.body.rowId), tur = atTur(sicil);
       let ad = ""; atGez(A.map(a => [a.rq, a.rs]), (y, v, k) => { if (!ad && k === "bsnInterPrtcptId" && v === kis.rq.body.bsnInterPrtcptId) { const ust = atAl(A.map(a => [a.rq, a.rs]), y.slice(0, -1)); if (ust && typeof ust.name === "string") ad = ust.name; } });
       const n = norm(ad), rol = /hekim/.test(n) ? "ih" : /saglik personel/.test(n) ? "dsp" : "igu";
@@ -3662,7 +3671,9 @@
       const temiz = x => Array.isArray(x) ? x.map(temiz) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, temiz(v)])) : yer(x);
       okKalip[tur] = { adim: A.map(a => ({ tur: a.tur, yol: a.yol, rq: temiz(a.rq), rs: temiz(a.rs) })), rol, t: Date.now(), n: A.length };
       yaz(A_OKKALIP, okKalip); okIz = "öğrenildi";
+      try { if (acikIs === "plan") planCiz(); } catch (e) { /* */ }
       planDurum(`Panel ${tur === "kamu" ? "kamu işyeri (DETSİS) için " : ""}son sayfayı okumayı öğrendi. Artık kartlardaki "Katip'te bul" ile panel o sayfaya kendisi gider.`);
+      return true;
     }
     // Okuma adımları: önce bu akıştan öğrenilen, yoksa elle yapılmış bir atamanın adımlarının süre girilen adımdan önceki kısmı.
     function okKalipAl(tur) {
@@ -3812,6 +3823,7 @@
       for (let i = 0; i < k.adim.length; i++) {
         const a = k.adim[i], yol = new URL(a.yol, location.origin).pathname;
         if (okuMod && JSON.stringify(a.rq).includes("§SURE§")) return yeni.filter(Boolean); // okumada süre/kaydet adımına hiç gelinmez
+        if (okuMod && a.tur === "upd" && String(atAl(a.rq, ["body", "operation", "businessInteractionPageOperationShortCode"]) || "NEXT") !== "NEXT") return yeni.filter(Boolean); // okumada yalnız İleri
         if (a.tur === "upd" && JSON.stringify(a.rq).includes("§SURE§") && sure == null) {
           const g = atGerekli(yeni.filter(Boolean), x.rol);
           if (g.devam && !x.mevcutOnay) throw new Error(`Katip bu işyerinde bu görevde devam eden bir sözleşme gösteriyor; panel durdu (listede görünmüyordu). Göndermek isterseniz satırdaki kutuyu işaretleyip tekrar deneyin.`);
@@ -3830,7 +3842,7 @@
           if (y.durum >= 400 || j.responseStatus !== "SUCCESS" || id == null) throw new Error(`Katip başvuruyu açmadı: ${atMesajlar(j).join(" · ") || "yanıt beklenmedik"}`);
           yarim.id = id; }
         else if (!okuMod && i === k.adim.length - 1) { if (!atBasari(j)) throw new Error(atMesajlar(j).join(" · ") || "Katip başarılı demedi"); return `Yapıldı: ${sure} dk kısmi süreli${bilgi ? ` (${bilgi})` : ""}. Katip: ${atMesajlar(j)[0] || "İşleminiz başarıyla gerçekleştirilmiştir."}`; }
-        else if (y.durum >= 400 || j.responseStatus !== "SUCCESS") throw new Error(atMesajlar(j).join(" · ") || `Katip yanıtı ${y.durum}`);
+        else if (y.durum >= 400 || (j.responseStatus !== "SUCCESS" && !(okuMod && a.rs && j.responseStatus === a.rs.responseStatus && j.responseStatus !== "ERROR"))) throw new Error(atMesajlar(j).join(" · ") || `Katip yanıtı ${y.durum}`); // okumada: İlker'in elle aldığı yanıt durumu (ör. uyarılı) da geçerli
         if (a.tur === "rol" && on[i] && j.body && on[i].body && j.body.rowId !== on[i].body.rowId) throw new Error("Katip aynı sorguya farklı yanıt verdi");
         await new Promise(r => setTimeout(r, 400));
       }
