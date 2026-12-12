@@ -3135,7 +3135,7 @@
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
         ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'deki panelde "CRM projelerini oku", sonra "Katip için listeyi kopyala"ya basın (rapor gerekmez) ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
         <div class="r"><b>Bakılacak görev:</b> ${["igu", "ih", "dsp"].map(r => `<button class="d ${okGorev === r ? "ana" : ""}" data-pgorev="${r}">${ROL_KISA[r]}'${r === "igu" ? "ya" : "ye"} bak</button>`).join("")} <span class="n">Panel yalnız seçilen görevin başvurusunu açıp okur.</span></div>
-        <div class="not ${okKalipVar("ozel", okGorev) ? "ok" : ""}">Son sayfaya gitme: ${["igu", "ih", "dsp"].map(r => { const k = okKalip["ozel|" + r]; return `${ROL_KISA[r]} ${okKalipVar("ozel", r) ? "öğrenildi" + (k ? " (" + ktSaat(k.t) + ")" : "") : "öğrenilmedi"}`; }).join(" · ")}${["igu", "ih", "dsp"].some(r => okKalipVar("kamu", r)) ? ` · kamu işyeri: ${["igu", "ih", "dsp"].filter(r => okKalipVar("kamu", r)).map(r => ROL_KISA[r]).join(", ")} öğrenildi` : ""} ${!okKalipVar("ozel", okGorev) && okIz ? " (" + esc(okIz) + ")" : ""} · Taslak silme: ${silKalip ? "öğrenildi (" + ktSaat(silKalip.t) + (silKalip.ad ? ", istek: " + esc(silKalip.ad) : "") + ")" : "öğrenilmedi: panel açıkken Katip'te bir taslak başvuruyu kendiniz silin, panel o isteği öğrenir" + (silAday ? " (taslağa ait görülen son istek: " + esc(silAday) + ")" : "")}${depoHata ? ` <span class="uy">${esc(depoHata)}</span>` : ""}${alanIz ? ` <span class="uy">Son sayfa alanları tanınmadı: ${esc(alanIz)}</span>` : ""}</div>
+        <div class="not ${okKalipVar("ozel", okGorev) ? "ok" : ""}">Son sayfaya gitme: ${["igu", "ih", "dsp"].map(r => { const k = okKalip["ozel|" + r]; const t = okKalipAl("ozel", r); return `${ROL_KISA[r]} ${okKalipKendi("ozel", r) ? "öğrenildi" + (k ? " (" + ktSaat(k.t) + ")" : "") : t ? ROL_KISA[t.turetildi] + " adımlarıyla" : "öğrenilmedi"}`; }).join(" · ")}${["igu", "ih", "dsp"].some(r => okKalipVar("kamu", r)) ? ` · kamu işyeri: ${["igu", "ih", "dsp"].filter(r => okKalipVar("kamu", r)).map(r => ROL_KISA[r]).join(", ")} öğrenildi` : ""} ${!okKalipVar("ozel", okGorev) && okIz ? " (" + esc(okIz) + ")" : ""} · Taslak silme: ${silKalip ? "öğrenildi (" + ktSaat(silKalip.t) + (silKalip.ad ? ", istek: " + esc(silKalip.ad) : "") + ")" : "öğrenilmedi: panel açıkken Katip'te bir taslak başvuruyu kendiniz silin, panel o isteği öğrenir" + (silAday ? " (taslağa ait görülen son istek: " + esc(silAday) + ")" : "")}${depoHata ? ` <span class="uy">${esc(depoHata)}</span>` : ""}${alanIz ? ` <span class="uy">Son sayfa alanları tanınmadı: ${esc(alanIz)}</span>` : ""}</div>
         ${atKayitA && atKayitA.adim.some(a => a.tur === "rol" && atTur(a.rq.body.rowId)) && atKayitA.adim.some(a => a.tur === "rol" && tcDogru(String(a.rq.body.rowId))) && atKayitA.adim.some(a => a.tur === "upd") ? `<button class="d ana" data-k="pogren">Şu an son sayfadayım: adımları öğren</button><div class="not">Katip'te çalışan sayısının göründüğü sayfaya geldiyseniz basın (kaydetmeden). Panel buraya kadar gördüğü İleri adımlarını öğrenir; kaydetme adımını hiç öğrenmez.</div>` : ""}
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
@@ -3197,7 +3197,7 @@
         planDurum(p ? `Firma listeden ve plandan (${p} atama) çıkarıldı.` : "Firma listeden çıkarıldı."); planCiz(); });
       el.querySelectorAll("[data-pbul]").forEach(b => b.onclick = () => kartBul(b.getAttribute("data-pbul")));
       el.querySelectorAll("[data-pgorev]").forEach(b => b.onclick = () => { okGorev = ["ih", "dsp"].includes(b.getAttribute("data-pgorev")) ? b.getAttribute("data-pgorev") : "igu"; yaz(A_OKGOREV, okGorev);
-        planDurum(`Bakılacak görev: ${ROL_KISA[okGorev]}. "Katip'te bul" yalnız ${ROL_KISA[okGorev]} başvurusunu açıp okur.${okKalipAl("ozel") ? "" : ` Panel ${ROL_KISA[okGorev]} başvurusunu henüz öğrenmedi: panel açıkken Katip'te bir kez ${ROL_KISA[okGorev]} atama başvurusunu açıp işyeri Bul ve ${okGorev === "ih" ? "hekimin" : okGorev === "dsp" ? "DSP'nin" : "uzmanın"} T.C. Bul ile son sayfaya gelin, kaydetmeden taslağı silin.`}`); planCiz(); });
+        planDurum(`Bakılacak görev: ${ROL_KISA[okGorev]}. "Katip'te bul" yalnız ${ROL_KISA[okGorev]} başvurusunu açıp okur.${okKalipAl("ozel") ? (okKalipAl("ozel").turetildi ? ` ${ROL_KISA[okGorev]}, ${ROL_KISA[okKalipAl("ozel").turetildi]} ile aynı adımlarla okunur; yalnız başvuru türü ${ROL_KISA[okGorev]} olur.` : "") : ` Panel ${ROL_KISA[okGorev]} başvurusunu henüz öğrenmedi: panel açıkken Katip'te bir kez ${ROL_KISA[okGorev]} atama başvurusunu açıp işyeri Bul ve ${okGorev === "ih" ? "hekimin" : okGorev === "dsp" ? "DSP'nin" : "uzmanın"} T.C. Bul ile son sayfaya gelin, kaydetmeden taslağı silin.`}`); planCiz(); });
       el.querySelectorAll("[data-pkop]").forEach(b => b.onclick = async () => { const t = firmaMetni(firmaBilgi(b.getAttribute("data-pkop")));
         try { await navigator.clipboard.writeText(t); b.textContent = "Kopyalandı"; } catch (e) { b.textContent = "Kopyalanamadı"; planDurum(t); }
         setTimeout(() => { b.textContent = "Bilgileri kopyala"; }, 1500); });
@@ -3617,6 +3617,22 @@
     const A_ATKALIP = "katipCrm_v1_atamaKalip", A_ATYARIM = "katipCrm_v1_atamaYarim";
     let atKalip = oku(A_ATKALIP) || {}, atYarim = oku(A_ATYARIM) || [], atKayitA = null, atCalisiyor = false, atDur = false, atKalan = [], atMesajS = ["", false];
     const AT_ACIK = ["igu", "ih", "dsp"], AT_OZEL = ["103", "140", "177"], AT_KAMU = ["120", "142", "179"], AT_ID = k => /id$/i.test(String(k || ""));
+    // İlker 14:58: Katip'te atama akışı her sözleşme türünde aynı; yalnız ilk sayfada seçilen sözleşme (süreç numarası) ve kamuda DETSİS no
+    // değişir. Bir görevin adımları öğrenilmediyse başka bir görevin öğrenilmiş adımları alınır, yalnız süreç numarası o göreve çevrilir.
+    // Sayfa, katılımcı ve işlem numaraları zaten her yanıttan yeniden okunur (harita).
+    const atSurec = (rol, tur) => (tur === "kamu" ? AT_KAMU : AT_OZEL)[AT_ACIK.indexOf(rol)];
+    function atTuret(k, rol, tur, kaynak) {
+      if (!k) return null; const y = JSON.parse(JSON.stringify(k)), s0 = y.adim && y.adim[0];
+      if (!s0 || s0.tur !== "submit" || !atAl(s0.rq, ["body", "businessInteraction"])) return null;
+      s0.rq.body.businessInteraction.bsnInterId = atSurec(rol, tur); y.bsnInterId = atSurec(rol, tur);
+      return Object.assign(y, { rol, turetildi: kaynak });
+    }
+    // Çoklu atama için: görevin kendi öğrenilmiş ataması, yoksa aynı işyeri türünde başka görevin ataması (süreç numarası çevrilerek).
+    function atKalipAl(rol, sicil) {
+      const tur = atTur(sicil), e = tur === "kamu" ? "-kamu" : ""; if (atKalip[rol + e]) return atKalip[rol + e];
+      for (const r of AT_ACIK) if (r !== rol && atKalip[r + e]) return atTuret(atKalip[r + e], rol, tur, r);
+      return null;
+    }
     const atYolTur = yol => /\/bsn-inter\/submit$/.test(yol) ? "submit" : /\/quote\/updateFlowInstance$/.test(yol) ? "upd" : /\/participant\/hasRole$/.test(yol) ? "rol" : "";
     const atMesajlar = j => ggMesajlar(j).filter(m => !/^[\w.]+Exception$/.test(String(m).trim()));
     const atBasari = j => /islem(iniz)? basariyla gerceklestiril/.test(norm(ggMesajlar(j).join(" ")));
@@ -3705,7 +3721,8 @@
     const A_OKGOREV = "katipCrm_v1_okumaGorev"; let okGorev = ["ih", "dsp"].includes(oku(A_OKGOREV)) ? oku(A_OKGOREV) : "igu";
     // İlker 14:47: İH ve DSP başvurusu İGU ile aynı akış; yalnız başta işyeri–OSGB işyeri hekimi / DSP sözleşmesi seçilir. Her görev bir kez öğretilir.
     for (const t of ["ozel", "kamu"]) if (okKalip[t]) { const r = okKalip[t].rol || "igu"; if (!okKalip[t + "|" + r]) okKalip[t + "|" + r] = okKalip[t]; delete okKalip[t]; }
-    const okKalipVar = (t, r) => !!(okKalip[t + "|" + r] || atKalip[r + (t === "kamu" ? "-kamu" : "")]);
+    const okKalipVar = (t, r) => !!okKalipAl(t, r);
+    const okKalipKendi = (t, r) => !!(okKalip[t + "|" + r] || atKalip[r + (t === "kamu" ? "-kamu" : "")]);
     const acikTaslak = new Set([...pTaslak, ...atYarim].map(y => String(y.id))), okMesaj = {}; let silAday = ""; // bu sekmede açıldığı görülen başvuru numaraları (silme adımını tanımak için), yalnız bellekte
     // Kartın okuduğu bilgilerden biri (çalışan sayısı, tehlike sınıfı ya da bir süre) bu yanıtta var mı: sayfaYaz ile aynı ölçüt.
     // Gerçek Katip (izleme özeti 14:16): son sayfa, alan listesi (bsnInterFlowInscPrtcptArgmntInfoList) dolu gelen ilk sayfadır.
@@ -3736,6 +3753,8 @@
       rol = rol || okGorev;
       if (okKalip[tur + "|" + rol]) return Object.assign({}, okKalip[tur + "|" + rol], { rol });
       const k = atKalip[rol + (tur === "kamu" ? "-kamu" : "")]; if (k) return Object.assign({}, k, { rol });
+      // Başka görevin öğrenilmiş okuma adımları: yalnız süreç numarası bu göreve çevrilir (İlker 14:58: akış hepsinde aynı).
+      for (const r of ["igu", "ih", "dsp"]) if (r !== rol) { const o = okKalip[tur + "|" + r] || atKalip[r + (tur === "kamu" ? "-kamu" : "")]; if (o) return atTuret(o, rol, tur, r); }
       return null;
     }
     // Taslak silme isteği: içinde bu sekmede açılan bir başvurunun numarası geçen, başvuru açma/ilerleme/Bul olmayan, başarılı istek.
@@ -3840,7 +3859,7 @@
       if (x.yapildi) return { ok: false, neden: "Yapıldı" };
       if (!AT_ACIK.includes(x.rol)) return { ok: false, neden: `${ROL_KISA[x.rol]} ataması panelde şimdilik kapalı; Katip'te elle yapın.` };
       if (!atTur(x.sicil)) return { ok: false, neden: "Eksik/hatalı numara, kontrol edin: ne 26 haneli SGK sicil ne 8 haneli DETSİS." };
-      if (!atKalip[atAnah(x.rol, x.sicil)]) return { ok: false, neden: `Panel ${ROL_KISA[x.rol]}${atTur(x.sicil) === "kamu" ? " (kamu işyeri)" : ""} atamasının adımlarını henüz öğrenmedi (aşağıdaki nota bakın).` };
+      if (!atKalipAl(x.rol, x.sicil)) return { ok: false, neden: `Panel ${ROL_KISA[x.rol]}${atTur(x.sicil) === "kamu" ? " (kamu işyeri)" : ""} atamasının adımlarını henüz öğrenmedi (aşağıdaki nota bakın).` };
       if (firmaBilgi(x.sicil).calisan === 0) return { ok: false, neden: "Çalışan sayısı 0: atama yapılmaz; sicil ve Katip kaydı kontrol edilmeli." };
       if (atMevcut(x).length && !x.mevcutOnay) return { ok: false, neden: "Bu işyerinde bu görevde kayıtlı atama var; göndermek için kutuyu işaretleyin.", mevcut: true };
       if (!atTcBul(x.kisi)) return { ok: false, neden: "Kişinin T.C.'si okunmadı: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okutun." };
@@ -3878,7 +3897,7 @@
       const gonder = async (yol, govde) => { const y = await beIstek(yol, govde); if (!y.j) throw new Error(`Katip yanıtı okunamadı (${y.durum})`); return y; };
       // 1) Önce "Bul" adımları (yalnız sorgu): sicil ve T.C. Katip'te doğrulanır, kişi adı plandakiyle karşılaştırılır. Başvuru açılmadan durulur.
       const on = {};
-      for (const a of k.adim.filter(a => a.tur === "rol")) {
+      for (const a of k.turetildi ? [] : k.adim.filter(a => a.tur === "rol")) { // türetilmiş akışta katılımcı numaraları başvuru açılınca belli olur
         const y = await gonder(a.yol.replace(/^https?:\/\/[^/]+/, ""), kur(a.rq.body)), b = y.j.body || {};
         if (y.durum >= 400 || y.j.responseStatus !== "SUCCESS" || b.valid === false) throw new Error(`Katip "Bul"da reddetti: ${atMesajlar(y.j).join(" · ") || "geçersiz"}`);
         if (a.rq.body.rowId === "§TC§" && b.title && !ayniKisi(b.title, x.kisi)) throw new Error(`Bu T.C. için Katip başka bir isim gösterdi; atama yapılmadı.`);
@@ -3909,6 +3928,9 @@
         else if (!okuMod && i === k.adim.length - 1) { if (!atBasari(j)) throw new Error(atMesajlar(j).join(" · ") || "Katip başarılı demedi"); return `Yapıldı: ${sure} dk kısmi süreli${bilgi ? ` (${bilgi})` : ""}. Katip: ${atMesajlar(j)[0] || "İşleminiz başarıyla gerçekleştirilmiştir."}`; }
         else if (y.durum >= 400 || (j.responseStatus !== "SUCCESS" && !(okuMod && a.rs && j.responseStatus === a.rs.responseStatus && j.responseStatus !== "ERROR"))) throw new Error(atMesajlar(j).join(" · ") || `Katip yanıtı ${y.durum}`); // okumada: İlker'in elle aldığı yanıt durumu (ör. uyarılı) da geçerli
         if (a.tur === "rol" && on[i] && j.body && on[i].body && j.body.rowId !== on[i].body.rowId) throw new Error("Katip aynı sorguya farklı yanıt verdi");
+        if (a.tur === "rol" && k.turetildi) { const b = j.body || {}; if (b.valid === false) throw new Error(`Katip "Bul"da reddetti: ${atMesajlar(j).join(" · ") || "geçersiz"}`);
+          if (a.rq.body.rowId === "§TC§" && b.title && !ayniKisi(b.title, x.kisi)) throw new Error("Bu T.C. için Katip başka bir isim gösterdi; atama yapılmadı.");
+          if (a.rq.body.rowId === "§SC§") bilgi = b.title ? `işyeri: ${b.title}` : ""; }
         await new Promise(r => setTimeout(r, 400));
       }
       if (okuMod) return yeni.filter(Boolean);
@@ -3924,7 +3946,7 @@
           const x = plan.find(p => p.sicil + "|" + p.rol === sira[i]); if (!x || !atHazir(x).ok) continue;
           atMesaj(`Gönderiliyor: ${i + 1}/${sira.length} · ${x.firma || x.sicil} · ${ROL_KISA[x.rol]}`);
           const yarim = { id: null };
-          try { x.sonuc = { ok: true, m: await atYap(x, atKalip[atAnah(x.rol, x.sicil)], yarim), t: Date.now() }; x.yapildi = Date.now(); yapildi++; }
+          try { x.sonuc = { ok: true, m: await atYap(x, atKalipAl(x.rol, x.sicil), yarim), t: Date.now() }; x.yapildi = Date.now(); yapildi++; }
           catch (e) { x.sonuc = { ok: false, m: "Hata: " + e.message, t: Date.now() }; hata = true;
             if (yarim.id != null) { atYarim.push({ id: yarim.id, firma: x.firma, sicil: x.sicil, rol: x.rol, t: Date.now() }); yaz(A_ATYARIM, atYarim); } }
           planKaydet();
@@ -3945,7 +3967,7 @@
       return m; }
     function atOnayKutu() {
       const hz = plan.map(x => Object.assign({ h: atHazir(x) }, { x })), n = hz.filter(z => z.h.ok).length, KL = atKalanlar();
-      const kal = ["", "-kamu"].map(e => (e ? "kamu işyeri (DETSİS): " : "özel işyeri (SGK sicil): ") + AT_ACIK.map(r => `${ROL_KISA[r]} ${atKalip[r + e] ? "öğrenildi (" + ktSaat(atKalip[r + e].t) + ")" : "öğrenilmedi"}`).join(", ")).join(" · ");
+      const kal = ["", "-kamu"].map(e => (e ? "kamu işyeri (DETSİS): " : "özel işyeri (SGK sicil): ") + AT_ACIK.map(r => { const o = AT_ACIK.find(z => atKalip[z + e]); return `${ROL_KISA[r]} ${atKalip[r + e] ? "öğrenildi (" + ktSaat(atKalip[r + e].t) + ")" : o ? ROL_KISA[o] + " adımlarıyla (ilk kez denenecek)" : "öğrenilmedi"}`; }).join(", ")).join(" · ");
       const dur = x => x.sonuc ? `<span class="${x.sonuc.ok ? "ok" : "uy"}">${esc(x.sonuc.m)}</span>` : "";
       return `<div class="fk"><div class="f">Katip'e gidecek atamalar (${n} / ${plan.length})</div>
         <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Tür</th><th>Görev</th><th>Ad soyad</th><th>T.C.</th><th>dk</th><th>Kişinin kalanı</th><th>Durum</th></tr>
