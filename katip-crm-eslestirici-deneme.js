@@ -3069,12 +3069,19 @@
           uygun: r !== "igu" || !tehlike || !p.sinif || SINIF_UYGUN[tehlike].includes(p.sinif) };
       }).sort((a, b) => b.oner - a.oner);
     }
+    // Katip son sayfasına göre görevdeki atama (İlker, 12 Aralık 14:32): "devam eden toplam İGU, işyeri hekimi ya da DSP süresi sıfırsa
+    // atama yok uyarısı. Eğer sıfırdan büyükse atama var" — kartta ve "Bilgileri kopyala"da. Süre sayfada yoksa bir şey söylenmez.
+    const ktAtama = (f, r) => { const v = (f.ks || {})[r]; return v > 0 ? "var" : v === 0 ? "yok" : null; };
+    // "Bilgileri kopyala" (İlker, 12 Aralık 14:34): "Bilmediğimiz bir firmayı kontrol ederken bize gereken parametreler şunlar. İsmi, sicil
+    // numarası, çalışan sayısı, tehlike sınıfı, NACE, atama var, yok, bu kadar." Gereken süre ve açıklamalar yazılmaz.
+    // Atama durumu: Katip son sayfasındaki devam eden süre (>0 var, 0 yok); yoksa okunan Katip sözleşme listesi; ikisi de yoksa okunmadı.
+    const atamaDurum = (f, r) => { const d = ktAtama(f, r), x = f.rol[r];
+      if (d) return d === "var" ? "atama var" : "atama yok";
+      if (x.mevcut.length) return "atama var";
+      return "atama bilgisi okunmadı"; };
     const firmaMetni = f => [`Firma: ${f.firma || "ünvan okunmadı"}`, `Sicil no: ${f.sicil}`,
-      `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${f.nace}` : ""}`,
-      ...["igu", "ih", "dsp"].map(r => { const x = f.rol[r];
-        if (r === "dsp" && x.dspDurum === "gerekmez" && !x.mevcut.length) return "DSP: gerekli değil";
-        const ks = f.ks || {}, kd = ks[r] != null ? ` · Katip'te devam eden: ${ks[r]} dk (${ks[r] > 0 ? "atama var" : "atama yok"})` : "", kg = ks.gen && ks.gen[r] != null ? ` · genel toplam: ${ks.gen[r]} dk` : "";
-        return `${ROL_KISA[r]}: ${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"}${x.katipDk ? " (Katip'in yazdığı asgari süre)" : x.dk != null ? " (hesaplanan asgari süre)" : ""}${x.tam ? ` + ${x.tam} tam zamanlı` : ""}${kd}${kg} · ${x.mevcut.length ? "Atanan: " + x.mevcut.map(m => `${m.kisi} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ") : "atama yok"}`; })].join("\n");
+      `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"} | NACE: ${f.nace || "okunmadı"}`,
+      ...["igu", "ih", "dsp"].map(r => r === "dsp" && f.rol.dsp.dspDurum === "gerekmez" && ktAtama(f, r) !== "var" && !f.rol.dsp.mevcut.length ? "DSP: gerekli değil" : `${ROL_KISA[r]}: ${atamaDurum(f, r)}`)].join("\n");
     const planDurum = (m, uy) => { planMesaj = [m, !!uy]; const d = $("pmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
     function planCiz() {
       const el = $("plan"); if (!el) return;
@@ -3092,7 +3099,10 @@
         <button class="d ana" data-k="pgercek">Atama listesini kontrol et</button><button class="d" data-k="prapor">Plan raporunu indir</button><button class="d kir" data-k="ptemiz">Planı temizle</button>
         ${planOnay ? atOnayKutu() : ""}</div>`;
       const rolKutu = (f, r, ad) => {
-        const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), bas = `<b>${ROL_KISA[r]} ataması:</b>`;
+        const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), d = ktAtama(f, r), dv = (f.ks || {})[r];
+        const durY = !d || (r === "dsp" && x.dspDurum === "gerekmez" && d === "yok") ? "" : d === "yok" ? ` <span class="uy">⚠ Atama yok (Katip'te devam eden ${ROL_KISA[r]} 0 dk).</span>` : ` <span class="ok">✅ Atama var (Katip'te devam eden ${ROL_KISA[r]} ${dv} dk).</span>`;
+        const bilY = !d && !x.mevcut.length && !p && f.sayfa && !(r === "dsp" && x.dspDurum !== "gerekli") ? ` <span class="n">Katip'te atama bilgisi okunmadı.</span>` : "";
+        const bas = `<b>${ROL_KISA[r]} ataması:</b>${durY}${bilY}`;
         // Renkler DUR_STIL'de (İlker, 11 Aralık 23:11): onaylanmış atama yeşil kutu, onay bekleyen turuncu kutu.
         const mevcutHtml = x.mevcut.length ? `${x.mevcut.every(m => m.dur === "devam") ? "✅" : "⏳"} ${x.mevcut.map(m => `<b>${esc(m.kisi)}</b> <span class="n" style="${DUR_STIL[m.dur] || DUR_STIL.bek}">${DUR_AD[m.dur] || DUR_AD.bek}</span>`).join(", ")}` : "";
         // CRM bu görevde atama bekliyorsa (hızlı atama, İlker 12 Aralık 07:38) kayıtlı atama varken de kişi seçilebilir; uyarı görünür, onay ekranında ayrıca işaretlenir.
@@ -3129,7 +3139,7 @@
           ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : atTur(f.sicil) === "ozel" ? `<div class="not">Özel işyeri (SGK sicil no).</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
           ${crmSatiri(f)}
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
-          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `devam eden ${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? "atama var" : "atama yok"})${f.ks.gen && f.ks.gen[r] != null ? `, genel toplam ${f.ks.gen[r]} dk` : ""}`).join(" · ")}</div>` : ""}
+          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `devam eden ${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? `<span class="ok">atama var</span>` : `<span class="uy">atama yok</span>`})${f.ks.gen && f.ks.gen[r] != null ? `, genel toplam ${f.ks.gen[r]} dk` : ""}`).join(" · ")}</div>` : ""}
           ${atTur(f.sicil) ? `<button class="d ana" data-pbul="${esc(f.sicil)}" ${okCalisiyor || atCalisiyor || bulCalisiyor ? "disabled" : ""}>${okCalisiyor || bulCalisiyor ? "Katip'te aranıyor…" : f.sayfa ? "Katip'te yeniden bul" : "Katip'te bul"}</button><div class="not">Panel Katip'te bu işyerinin son başvuru sayfasına kendisi gider; ünvanı, çalışan sayısını, tehlike sınıfını ve süreleri buraya yazar, açtığı taslağı siler. Hiçbir başvuruyu kaydetmez.</div>${okMesaj[f.sicil] ? `<div class="not ${okMesaj[f.sicil][1] ? "uy" : "ok"}">${esc(okMesaj[f.sicil][0])}</div>` : ""}` : ""}
           ${fBul[f.sicil] && fBul[f.sicil].taslak ? `<div class="not uy">Taslak silinemedi: Katip'te bu işyeri için açılan taslak başvuru (no ${esc(fBul[f.sicil].taslak.id)}) duruyor. ${esc(fBul[f.sicil].taslak.m)}. Katip'te elle silin.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
