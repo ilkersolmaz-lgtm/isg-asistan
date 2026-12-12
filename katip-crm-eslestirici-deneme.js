@@ -2234,6 +2234,11 @@
     const A_KT = "katipCrm_v1_ktTopla", A_KTG = "katipCrm_v1_ktGecmis";
     let kt = oku(A_KT) || { ps: {}, hs: {}, oz: {}, t: {} }, ktG = oku(A_KTG) || { gunler: [], s: {} };
     for (const k of ["ps", "hs", "oz", "t", "gg"]) kt[k] = kt[k] || {};
+    // T.C. yalnız bu sekmenin belleğinde (çoklu atamada Katip "Bul" için); hiçbir yere yazılmaz.
+    function tcDogru(d) { if (!/^[1-9]\d{10}$/.test(d)) return false; const n = [...d].map(Number);
+      const o = (n[0] + n[2] + n[4] + n[6] + n[8]) * 7 - (n[1] + n[3] + n[5] + n[7]); return ((o % 10) + 10) % 10 === n[9] && n.slice(0, 10).reduce((a, b) => a + b, 0) % 10 === n[10]; }
+    function tcTopla(B, satirlar) { const N = B.map(norm), iTc = N.findIndex(h => /(^|\s)(tc|t c)(\s|$)|kimlik/.test(h)), iAd = N.findIndex(h => /ad(i)? soyad/.test(h) && !/(isyeri|unvan)/.test(h));
+      if (iTc < 0 || iAd < 0) return; for (const r of satirlar) { const d = String(r[iTc] || "").replace(/\D/g, ""); if (tcDogru(d) && r[iAd]) tcBellek.set(norm(r[iAd]), d); } }
     const tcBellek = new Map(), ktGun = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
     const ktSaat = t => { if (!t) return ""; const d = new Date(t); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
     const tcsiz = o => { const c = Object.assign({}, o); c.tc = tcMaske(c.tc); return c; };
@@ -2245,6 +2250,7 @@
         const B = basliklar(tablo); if (!B.length) continue;
         const tur = ktTabloTuru(B); if (!tur) continue;
         const satirlar = [...tablo.rows].filter(tr => !tr.querySelector("th")).map(tr => [...tr.cells].map(td => td.textContent.replace(/\s+/g, " ").trim()));
+        try { tcTopla(B, satirlar); } catch (e) {}
         if (tur === "personel") {
           for (const x of pkPersonelSozlesmeleri(B, satirlar) || []) {
             const a = x.id || [norm(x.kisi), x.sertNo, x.sure, x.bas].join("|"); ozt.ps.push(a);
@@ -2701,14 +2707,10 @@
       const gruplar = []; for (const x of plan) { let g = gruplar.find(y => y.sicil === x.sicil); if (!g) gruplar.push(g = { sicil: x.sicil, firma: x.firma, l: [] }); g.l.push(x); }
       const planKutu = !plan.length ? "" : `<div class="pl"><b>ATAMA PLANI</b>
         ${gruplar.map(g => `<div class="fk"><div class="f">${esc(g.firma || "ünvan okunmadı")}</div><div class="n">${esc(g.sicil)}</div>
-          ${g.l.map(x => `<div class="r"><b>${ROL_KISA[x.rol]}:</b> ${esc(x.kisi)} <span class="n">(${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"})</span> <button class="d kir" data-pkal="${esc(x.sicil + "|" + x.rol)}">Plandan kaldır</button></div>`).join("")}</div>`).join("")}
+          ${g.l.map(x => `<div class="r"><b>${ROL_KISA[x.rol]}:</b> ${esc(x.kisi)} <span class="n">(${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"})</span>${x.yapildi ? ' <span class="ok">✅ Katip\'te yapıldı</span>' : ""} <button class="d kir" data-pkal="${esc(x.sicil + "|" + x.rol)}">Plandan kaldır</button></div>`).join("")}</div>`).join("")}
         <div class="r ok"><b>Toplam: ${plan.length} atama planlandı</b></div>
-        <button class="d ana" data-k="pgercek">Atamaları gerçekleştir</button><button class="d" data-k="prapor">Plan raporunu indir</button><button class="d kir" data-k="ptemiz">Planı temizle</button>
-        ${planOnay ? `<div class="fk"><div class="f">Katip'e gidecek atamalar (${plan.length})</div>
-          <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Görev</th><th>Ad soyad</th><th>dk</th></tr>
-          ${plan.map(x => `<tr><td>${esc(x.firma)}</td><td class="n">${esc(x.sicil)}</td><td>${ROL_KISA[x.rol]}</td><td>${esc(x.kisi)}</td><td>${x.dk == null ? "?" : x.dk}</td></tr>`).join("")}</table>
-          <div class="not uy">Katip'e gönderme adımı henüz hazır değil: Katip'in kendi atama ekranı inceleniyor. Hazır olunca "Atamaları gerçekleştir"e bastığınızda panel bu listedeki atamaları Katip'te sırayla kendisi yapacak, her birinin sonucunu (yapıldı / hata) yazacak, hata olursa durup soracak. Şimdilik Katip'e hiçbir şey gitmedi; plan saklı kalır.</div>
-          <button class="d" data-k="ponaykapat">Listeyi kapat</button></div>` : ""}</div>`;
+        <button class="d ana" data-k="pgercek">Atama listesini kontrol et</button><button class="d" data-k="prapor">Plan raporunu indir</button><button class="d kir" data-k="ptemiz">Planı temizle</button>
+        ${planOnay ? atOnayKutu() : ""}</div>`;
       const rolKutu = (f, r, ad) => {
         const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), bas = `<b>${ROL_KISA[r]} ataması:</b>`;
         // Renkler DUR_STIL'de (İlker, 11 Aralık 23:11): onaylanmış atama yeşil kutu, onay bekleyen turuncu kutu.
@@ -2736,7 +2738,7 @@
         ${planKutu}
         <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
         ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
-          ${f.sicil.length !== 26 ? `<div class="not uy">Sicil 26 hane olmalı, bu ${f.sicil.length} hane: eksik ya da fazla yazılmış olabilir (tekrar eden ya da atlanan bir parça).</div>` : ""}
+          ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
           <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
           <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
@@ -2752,6 +2754,7 @@
       on("plistesil", () => { planF = planF.filter(s => plan.some(x => x.sicil === s)); planKaydet(); planDurum(planF.length ? "Planda olmayan firmalar listeden çıkarıldı." : "Liste boşaltıldı."); planCiz(); });
       on("pgercek", () => { planOnay = true; planCiz(); });
       on("ponaykapat", () => { planOnay = false; planCiz(); });
+      if (planOnay) atBagla();
       on("ptemiz", () => { plan = []; planOnay = false; planKaydet(); planDurum("Plan temizlendi."); planCiz(); });
       on("prapor", async () => {
         try { planDurum("Hazırlanıyor…"); const EX = await exceljsYukle(), wb = new EX.Workbook(), ws = wb.addWorksheet("Atama Planı");
@@ -3166,8 +3169,220 @@
       yaz(A_GGKURAL, ggKural); ggEsle(); ggDurum("Panel Katip'in güncelleme anahtarını öğrendi. Şimdi satırları seçip listeyi kontrol edebilirsiniz.");
       if (acikIs === "gunc") ggCiz();
     }
+    // ---------- Çoklu atama (İlker, 12 Aralık 07:12–07:23) ----------
+    // Panel, İlker'in panel açıkken Katip'te elle yaptığı bir atamanın adımlarını (submit → updateFlowInstance → hasRole …) bellekte kaydeder
+    // ve aynı adımları plandaki her atama için sırayla tekrarlar. Kimlik numaraları (başvuru, sayfa, işlem, işyeri, kişi) her yanıttan yeniden
+    // okunur; kayıttaki T.C., sicil ve süre yer tutucuya çevrilir, T.C. hiçbir yere kaydedilmez. Katip'e hiçbir şey İlker "Atamaları
+    // gerçekleştir"e basmadan gitmez. Başarı yalnız "İşleminiz başarıyla gerçekleştirilmiştir" mesajıyla sayılır; diğer her yanıt hatadır,
+    // panel durur. Hata sonrası Katip'te kalan taslak başvurular "yarım kalan" olarak listelenir, panel iptal etmez. DSP aynı akış (İlker, 07:24). Kamu işyeri de aynı akış, işyeri "Bul"a 8 haneli DETSİS no girilir (İlker, 07:25–07:30):
+    // özel (İGU 103, İH 140, DSP 177) ve kamu (120, 142, 179) adımları ayrı öğrenilir. O işyerinde aynı görevde kayıtlı atama varsa (kişi farklı olsa da) satır uyarıyla gelir, varsayılan atlanır (İlker, 07:24).
+    const A_ATKALIP = "katipCrm_v1_atamaKalip", A_ATYARIM = "katipCrm_v1_atamaYarim";
+    let atKalip = oku(A_ATKALIP) || {}, atYarim = oku(A_ATYARIM) || [], atKayitA = null, atCalisiyor = false, atDur = false, atKalan = [], atMesajS = ["", false];
+    const AT_ACIK = ["igu", "ih", "dsp"], AT_OZEL = ["103", "140", "177"], AT_KAMU = ["120", "142", "179"], AT_ID = k => /id$/i.test(String(k || ""));
+    const atYolTur = yol => /\/bsn-inter\/submit$/.test(yol) ? "submit" : /\/quote\/updateFlowInstance$/.test(yol) ? "upd" : /\/participant\/hasRole$/.test(yol) ? "rol" : "";
+    const atMesajlar = j => ggMesajlar(j).filter(m => !/^[\w.]+Exception$/.test(String(m).trim()));
+    const atBasari = j => /islem(iniz)? basariyla gerceklestiril/.test(norm(ggMesajlar(j).join(" ")));
+    const atMesaj = (m, uy) => { atMesajS = [m, !!uy]; const d = $("atmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    function atGez(o, f, yol = [], k = null) { // yaprakları (yol, değer, anahtar) ile gezer
+      if (Array.isArray(o)) o.forEach((v, i) => atGez(v, f, yol.concat(i), k));
+      else if (o && typeof o === "object") for (const [a, v] of Object.entries(o)) atGez(v, f, yol.concat(a), a);
+      else f(yol, o, k);
+    }
+    const atAl = (o, yol) => { for (const p of yol) { if (o == null || typeof o !== "object") return undefined; o = o[p]; } return o; };
+    // Süre alanı: Sözleşme Bilgileri sayfasındaki "sure" karakteristiği (CALISMA_SURESI_DK). Tip alanı: "tip" (SOZLESME_TP).
+    function atKarakter(o, re) { const l = []; (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
+      if (x.capturedValue && Object.values(x).some(v => typeof v === "string" && re.test(norm(v)))) l.push(x); Object.values(x).forEach(g); })(o); return l; }
+    const AT_SURE = /^sure$|calisma_suresi|calisma suresi/, AT_TIP = /^tip$|sozlesme_tp|sozlesme tipi/;
+    function atKayit(yol, b, t) {
+      const tur = atYolTur(yol); if (!tur) return false;
+      if (atCalisiyor) return true;
+      let rq = null, rs = null; try { rq = JSON.parse(b); } catch (e) {} try { rs = JSON.parse(t); } catch (e) {}
+      if (!rq || !rq.body || !rs) return true;
+      if (tur === "submit") { atKayitA = rq.body.operationType === "ADD" ? { adim: [], t: Date.now() } : null; }
+      if (!atKayitA) return true;
+      const A = atKayitA.adim;
+      if (tur === "rol") { // aynı katılımcı için "Bul" yeniden basıldıysa son hali geçerli
+        const i = A.findIndex((a, j) => a.tur === "rol" && a.rq.body.bsnInterPrtcptId === rq.body.bsnInterPrtcptId && !A.slice(j + 1).some(x => x.tur !== "rol"));
+        if (i >= 0) A.splice(i, 1);
+        A.push({ tur, yol, rq, rs }); return true; }
+      const son = tur === "upd" && atKarakter(rq, AT_SURE).length > 0;
+      if (tur !== "submit" && !son && !(rs.responseStatus === "SUCCESS")) return true; // geçersiz İleri: kaydedilmez, İlker düzeltip tekrar basar
+      A.push({ tur, yol, rq, rs });
+      if (A.length > 30) atKayitA = null;
+      else if (son) { try { atKalipKaydet(A); } catch (e) { atMesaj("Elle yapılan atamanın adımları öğrenilemedi: " + e.message, true); } atKayitA = null; }
+      return true;
+    }
+    function atKalipKaydet(A) {
+      const roller = A.filter(a => a.tur === "rol"), sic = roller.find(a => atTur(a.rq.body.rowId)), kis = roller.find(a => tcDogru(String(a.rq.body.rowId)));
+      if (A[0].tur !== "submit" || !sic || !kis) throw new Error("işyeri ya da kişi adımı görülmedi");
+      const sicil = String(sic.rq.body.rowId), tc = String(kis.rq.body.rowId);
+      // Görev: kişi katılımcısının sayfadaki adı ("Görevlendirilecek İş Güvenliği Uzmanı" / "… İşyeri Hekimi").
+      let ad = ""; atGez(A.map(a => [a.rq, a.rs]), (y, v, k) => { if (!ad && k === "bsnInterPrtcptId" && v === kis.rq.body.bsnInterPrtcptId) { const ust = atAl(A.map(a => [a.rq, a.rs]), y.slice(0, -1)); if (ust && typeof ust.name === "string") ad = ust.name; } });
+      const n = norm(ad), rol = /hekim/.test(n) ? "ih" : /guvenligi uzman/.test(n) ? "igu" : /saglik personel/.test(n) ? "dsp" : "";
+      if (!rol) throw new Error("atamanın görevi (İGU/İH) anlaşılamadı");
+      if (!AT_ACIK.includes(rol)) throw new Error(`${ROL_KISA[rol]} ataması panelde şimdilik kapalı`);
+      const bid = String(atAl(A[0].rq, ["body", "businessInteraction", "bsnInterId"]) || "");
+      const kamu = atTur(sicil) === "kamu";
+      if (!(kamu ? AT_KAMU : AT_OZEL).includes(bid)) throw new Error(`süreç numarası ${bid} beklenen ${kamu ? "kamu (DETSİS)" : "özel (SGK sicil)"} işyeri süreçlerinden değil`);
+      const sonAdim = A[A.length - 1], tip = atKarakter(sonAdim.rq, AT_TIP)[0];
+      if (tip) { const v = atAl(tip, ["capturedValue", "capturedValueList", 0, "val"]), l = Object.values(tip).find(Array.isArray) || [];
+        const sec = l.find(x => x && typeof x === "object" && Object.values(x).map(String).includes(String(v)));
+        if (sec && !/kismi/.test(norm(JSON.stringify(sec)))) throw new Error("örnek atama kısmi süreli değil; panel yalnız kısmi süreli atamayı öğrenir"); }
+      const yer = v => { if (typeof v === "string") { if (v === tc) return "§TC§"; if (v === sicil) return "§SC§"; if (tcDogru(v)) return "§TC?§"; }
+        if (typeof v === "number") { if (String(v) === tc) return "§TCN§"; if (tcDogru(String(v))) return "§TC?§"; } return v; };
+      const temiz = o => Array.isArray(o) ? o.map(temiz) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, temiz(v)])) : yer(o);
+      const adim = A.map(a => ({ tur: a.tur, yol: a.yol, rq: temiz(a.rq), rs: temiz(a.rs) }));
+      let sureEski = null;
+      for (const a of adim) if (a.tur === "upd") for (const c of atKarakter(a.rq, AT_SURE)) for (const cv of (c.capturedValue && c.capturedValue.capturedValueList) || []) { sureEski = cv.val; cv.val = "§SURE§"; }
+      if (sureEski == null) throw new Error("süre alanı bulunamadı");
+      const k = { adim, t: Date.now(), bsnInterId: atAl(A[0].rq, ["body", "businessInteraction", "bsnInterId"]), n: A.length };
+      const anah = atAnah(rol, sicil); atKalip[anah] = k; if (JSON.stringify(atKalip).length < 1500000) yaz(A_ATKALIP, atKalip);
+      atMesaj(`Panel ${ROL_KISA[rol]}${kamu ? " (kamu işyeri)" : ""} atamasının adımlarını öğrendi (${A.length} adım). Elle yaptığınız bu başvuru Katip'te panelden bağımsız durur.`);
+      if (acikIs === "plan") planCiz();
+    }
+    // Kayıttaki bir nesnenin, önceki yanıtın neresinden geldiğini bulur (geri gönderilen sayfa nesnesi). En çok ortak yaprağı olan düğüm seçilir.
+    function atYolBul(sab, kok) {
+      const yap = []; atGez(sab, (y, v) => { if (yap.length < 400 && v != null && v !== "") yap.push([y, v]); });
+      if (yap.length < 2) return null;
+      let en = null, enP = 0;
+      (function g(x, yol) { if (!x || typeof x !== "object" || Array.isArray(x) !== Array.isArray(sab)) { if (x && typeof x === "object") Object.entries(x).forEach(([k, v]) => g(v, yol.concat(Array.isArray(x) ? +k : k))); return; }
+        let p = 0; for (const [y, v] of yap) if (atAl(x, y) === v) p++;
+        if (p > enP) { enP = p; en = yol; }
+        Object.entries(x).forEach(([k, v]) => { if (v && typeof v === "object") g(v, yol.concat(Array.isArray(x) ? +k : k)); }); })(kok, []);
+      return enP >= Math.max(2, Math.ceil(yap.length * 0.3)) ? en : null;
+    }
+    // O işyerinde aynı görevde Katip'te okunmuş devam eden ya da onay bekleyen atamalar (kişi farklı olsa da). Plandaki kişinin kendisi de dahil.
+    function atMevcut(x) { try { const f = firmaBilgi(x.sicil); return ((f.rol[x.rol] || {}).mevcut || []).filter(m => m.dur !== "bitti"); } catch (e) { return []; } }
+    // İşyeri numarasının türü (İlker, 07:26–07:30): 26 haneli SGK sicil (mahiyet 1, işkolu 4, değişiklik 2, ünite 2, sıra 7, il 3 (001–081),
+    // ilçe 2, kontrol 2, aracı 3) → özel; tam 8 haneli DETSİS → kamu. Başka her numara (ör. eksik girilmiş sicil) hatalı sayılır, gönderilmez.
+    function atTur(no) { const d = String(no == null ? "" : no).trim(); if (/^\d{26}$/.test(d)) { const il = +d.slice(16, 19); return il >= 1 && il <= 81 ? "ozel" : null; } return /^\d{8}$/.test(d) ? "kamu" : null; }
+    const atAnah = (rol, sicil) => rol + (atTur(sicil) === "kamu" ? "-kamu" : "");
+    function atTcBul(kisi) { if (tcBellek.has(norm(kisi))) return tcBellek.get(norm(kisi)); for (const [k, v] of tcBellek) if (ayniKisi(k, kisi)) return v; return null; }
+    function atHazir(x) {
+      if (x.yapildi) return { ok: false, neden: "Yapıldı" };
+      if (!AT_ACIK.includes(x.rol)) return { ok: false, neden: `${ROL_KISA[x.rol]} ataması panelde şimdilik kapalı; Katip'te elle yapın.` };
+      if (!atTur(x.sicil)) return { ok: false, neden: "Eksik/hatalı numara, kontrol edin: ne 26 haneli SGK sicil ne 8 haneli DETSİS." };
+      if (!atKalip[atAnah(x.rol, x.sicil)]) return { ok: false, neden: `Panel ${ROL_KISA[x.rol]}${atTur(x.sicil) === "kamu" ? " (kamu işyeri)" : ""} atamasının adımlarını henüz öğrenmedi (aşağıdaki nota bakın).` };
+      if (atMevcut(x).length && !x.mevcutOnay) return { ok: false, neden: "Bu işyerinde bu görevde kayıtlı atama var; göndermek için kutuyu işaretleyin.", mevcut: true };
+      if (!atTcBul(x.kisi)) return { ok: false, neden: "Kişinin T.C.'si okunmadı: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okutun." };
+      return { ok: true };
+    }
+    // Katip'in yanıtından gerekli asgari kısmi süre (ör. "GEREKLİ ASGARİ KISMİ SÜRELİ İGU SÜRESİ" = 530) ve tam süreli gereği okunur.
+    function atGerekli(yanitlar, rol) {
+      const w = rol === "ih" ? /\b(ih|hekim)/ : rol === "dsp" ? /\b(dsp|saglik)/ : /\b(igu|uzman)/, kismi = [], tam = [], devam = [], hepsi = [];
+      for (const j of yanitlar.slice().reverse()) (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
+        const ak = Object.keys(x).find(k => /charname$/i.test(k)), dk = Object.keys(x).find(k => /charvalue$/i.test(k));
+        if (ak && dk) { const n = norm(x[ak]), v = parseInt(String(x[dk]).replace(/\D/g, ""), 10);
+          if (/^gerekli asgari kismi sureli/.test(n)) hepsi.push(v);
+          if (w.test(n)) { if (/gerekli/.test(n) && /asgari kismi/.test(n)) kismi.push(v); else if (/gerekli/.test(n) && /tam sureli/.test(n) && /sayi/.test(n)) tam.push(v);
+            else if (/(devam eden|mevcut)/.test(n)) devam.push(v); } }
+        Object.values(x).forEach(g); })(j);
+      return { kismi: kismi.length ? kismi.find(v => v >= 0) : new Set(hepsi).size === 1 ? hepsi[0] : undefined, tam: tam.find(v => v >= 0), devam: devam.some(v => v > 0) };
+    }
+    async function atYap(x, k, yarim) {
+      const tc = atTcBul(x.kisi), sicil = String(x.sicil), yeni = [], harita = new Map(), belirsiz = new Set(); let sure = null, bilgi = "";
+      const esle = (eski, yeniJ) => atGez(eski, (y, v, a) => { if (!AT_ID(a) || v == null || typeof v === "object") return; const nv = atAl(yeniJ, y);
+        if (nv == null || typeof nv === "object" || String(nv) === String(v)) return; const e = harita.get(String(v));
+        if (e != null && e !== String(nv)) belirsiz.add(String(v)); else harita.set(String(v), String(nv)); });
+      const yerKoy = (v, a) => {
+        if (v === "§TC§") return tc; if (v === "§TCN§") return Number(tc); if (v === "§SC§") return sicil;
+        if (v === "§SURE§") { if (sure == null) throw new Error("Katip gerekli süreyi göstermedi"); return String(sure); }
+        if (v === "§TC?§") throw new Error("örnek atamada başka bir kişinin T.C.'si var; panel bu adımı kuramadı");
+        if (AT_ID(a) && v != null && typeof v !== "object") { if (belirsiz.has(String(v))) throw new Error("Katip yanıtındaki kimlik numaraları eşleştirilemedi");
+          if (harita.has(String(v))) return typeof v === "number" ? Number(harita.get(String(v))) : harita.get(String(v)); }
+        return v; };
+      const kur = (t, o, n, a) => { if (Array.isArray(t)) return t.map((v, i) => kur(v, Array.isArray(o) ? o[i] : undefined, Array.isArray(n) ? n[i] : undefined, a));
+        if (t && typeof t === "object") { const r = {}; for (const [kk, v] of Object.entries(t)) r[kk] = kur(v, o && typeof o === "object" ? o[kk] : undefined, n && typeof n === "object" ? n[kk] : undefined, kk); return r; }
+        if (o !== undefined && t === o && t !== "§SURE§" && n !== undefined && (n === null || typeof n !== "object")) return n;
+        return yerKoy(t, a); };
+      const gonder = async (yol, govde) => { const y = await beIstek(yol, govde); if (!y.j) throw new Error(`Katip yanıtı okunamadı (${y.durum})`); return y; };
+      // 1) Önce "Bul" adımları (yalnız sorgu): sicil ve T.C. Katip'te doğrulanır, kişi adı plandakiyle karşılaştırılır. Başvuru açılmadan durulur.
+      const on = {};
+      for (const a of k.adim.filter(a => a.tur === "rol")) {
+        const y = await gonder(a.yol.replace(/^https?:\/\/[^/]+/, ""), kur(a.rq.body)), b = y.j.body || {};
+        if (y.durum >= 400 || y.j.responseStatus !== "SUCCESS" || b.valid === false) throw new Error(`Katip "Bul"da reddetti: ${atMesajlar(y.j).join(" · ") || "geçersiz"}`);
+        if (a.rq.body.rowId === "§TC§" && b.title && !ayniKisi(b.title, x.kisi)) throw new Error(`Bu T.C. için Katip başka bir isim gösterdi; atama yapılmadı.`);
+        if (a.rq.body.rowId === "§SC§") bilgi = b.title ? `işyeri: ${b.title}` : "";
+        on[k.adim.indexOf(a)] = y.j; }
+      // 2) Başvuru zinciri
+      for (let i = 0; i < k.adim.length; i++) {
+        const a = k.adim[i], yol = new URL(a.yol, location.origin).pathname;
+        if (a.tur === "upd" && JSON.stringify(a.rq).includes("§SURE§") && sure == null) {
+          const g = atGerekli(yeni.filter(Boolean), x.rol);
+          if (g.devam && !x.mevcutOnay) throw new Error(`Katip bu işyerinde bu görevde devam eden bir sözleşme gösteriyor; panel durdu (listede görünmüyordu). Göndermek isterseniz satırdaki kutuyu işaretleyip tekrar deneyin.`);
+          if (g.tam > 0) throw new Error(`Katip bu işyeri için ${g.tam} tam süreli ${ROL_KISA[x.rol]} istiyor; panel yalnız kısmi süreli atama yapar. Bu atamayı Katip'te elle yapın.`);
+          if (!(g.kismi > 0)) throw new Error("Katip gerekli kısmi süreyi göstermedi");
+          sure = g.kismi; x.katipDk = sure; }
+        let govde;
+        if (a.tur === "rol") govde = kur(a.rq.body);
+        else { govde = {}; const onceki = k.adim.slice(0, i).map((b, j) => [b, j]).filter(([b]) => b.tur !== "rol").reverse();
+          for (const [kk, v] of Object.entries(a.rq.body)) {
+            let yolP = null, jj = -1;
+            if (v && typeof v === "object") for (const [b, j] of onceki) { yolP = atYolBul(v, b.rs); if (yolP) { jj = j; break; } }
+            govde[kk] = yolP ? kur(v, atAl(k.adim[jj].rs, yolP), atAl(yeni[jj], yolP), kk) : kur(v, undefined, undefined, kk); } }
+        const y = await gonder(yol, govde), j = y.j; yeni[i] = j; esle(a.rs, j);
+        if (a.tur === "submit") { let id = null; atGez(j, (yy, v, aa) => { if (id == null && aa === "businessInteractionInstanceId" && v != null) id = v; });
+          if (y.durum >= 400 || j.responseStatus !== "SUCCESS" || id == null) throw new Error(`Katip başvuruyu açmadı: ${atMesajlar(j).join(" · ") || "yanıt beklenmedik"}`);
+          yarim.id = id; }
+        else if (i === k.adim.length - 1) { if (!atBasari(j)) throw new Error(atMesajlar(j).join(" · ") || "Katip başarılı demedi"); return `Yapıldı: ${sure} dk kısmi süreli${bilgi ? ` (${bilgi})` : ""}. Katip: ${atMesajlar(j)[0] || "İşleminiz başarıyla gerçekleştirilmiştir."}`; }
+        else if (y.durum >= 400 || j.responseStatus !== "SUCCESS") throw new Error(atMesajlar(j).join(" · ") || `Katip yanıtı ${y.durum}`);
+        if (a.tur === "rol" && on[i] && j.body && on[i].body && j.body.rowId !== on[i].body.rowId) throw new Error("Katip aynı sorguya farklı yanıt verdi");
+        await new Promise(r => setTimeout(r, 400));
+      }
+      throw new Error("adımlar bitti ama Katip başarı mesajı gelmedi");
+    }
+    async function atGonder(sira) {
+      if (atCalisiyor) return;
+      if (!SZK.beGoruldu) return atMesaj("Katip oturumu henüz görülmedi: Katip'te bir sekmeye geçin, sonra tekrar basın.", true);
+      atCalisiyor = true; atDur = false; atKalan = []; let yapildi = 0, hata = false; planCiz();
+      try {
+        for (let i = 0; i < sira.length; i++) {
+          if (atDur) { atKalan = sira.slice(i); break; }
+          const x = plan.find(p => p.sicil + "|" + p.rol === sira[i]); if (!x || !atHazir(x).ok) continue;
+          atMesaj(`Gönderiliyor: ${i + 1}/${sira.length} · ${x.firma || x.sicil} · ${ROL_KISA[x.rol]}`);
+          const yarim = { id: null };
+          try { x.sonuc = { ok: true, m: await atYap(x, atKalip[atAnah(x.rol, x.sicil)], yarim), t: Date.now() }; x.yapildi = Date.now(); yapildi++; }
+          catch (e) { x.sonuc = { ok: false, m: "Hata: " + e.message, t: Date.now() }; hata = true;
+            if (yarim.id != null) { atYarim.push({ id: yarim.id, firma: x.firma, sicil: x.sicil, rol: x.rol, t: Date.now() }); yaz(A_ATYARIM, atYarim); } }
+          planKaydet();
+          if (hata) { atKalan = sira.slice(i + 1); break; }
+          if (i + 1 < sira.length) await new Promise(r => setTimeout(r, 1500));
+        }
+      } finally { atCalisiyor = false; }
+      atMesaj(hata ? `${yapildi} atama yapıldı, bir satırda Katip hata verdi ve durdum.${atKalan.length ? ` ${atKalan.length} atama gönderilmedi: hatayı okuyun, sonra "Kalanlara devam et" ya da "Vazgeç"e basın.` : ""}`
+        : atKalan.length ? `Durduruldu: ${yapildi} atama yapıldı, ${atKalan.length} atama gönderilmedi.` : `Bitti: ${yapildi} atama yapıldı.`, hata);
+      planCiz();
+    }
+    function atOnayKutu() {
+      const hz = plan.map(x => Object.assign({ h: atHazir(x) }, { x })), n = hz.filter(z => z.h.ok).length;
+      const kal = ["", "-kamu"].map(e => (e ? "kamu işyeri (DETSİS): " : "özel işyeri (SGK sicil): ") + AT_ACIK.map(r => `${ROL_KISA[r]} ${atKalip[r + e] ? "öğrenildi (" + ktSaat(atKalip[r + e].t) + ")" : "öğrenilmedi"}`).join(", ")).join(" · ");
+      const dur = x => x.sonuc ? `<span class="${x.sonuc.ok ? "ok" : "uy"}">${esc(x.sonuc.m)}</span>` : "";
+      return `<div class="fk"><div class="f">Katip'e gidecek atamalar (${n} / ${plan.length})</div>
+        <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Tür</th><th>Görev</th><th>Ad soyad</th><th>T.C.</th><th>dk</th><th>Durum</th></tr>
+        ${hz.map(({ x, h }) => `<tr><td>${esc(x.firma)}</td><td class="n">${esc(x.sicil)}</td><td>${{ ozel: "Özel (SGK sicil)", kamu: "Kamu (DETSİS)" }[atTur(x.sicil)] || "?"}</td><td>${ROL_KISA[x.rol]}</td><td>${esc(x.kisi)}</td><td class="n">${esc(tcMaske(atTcBul(x.kisi)) || "?")}</td><td>${x.katipDk != null ? x.katipDk : x.dk == null ? "?" : x.dk}</td><td>${x.yapildi ? dur(x) : h.ok ? (x.sonuc ? dur(x) : "Hazır") : `<span class="uy">${esc(h.neden)}</span>`}${atMevcut(x).length && !x.yapildi ? `<div class="uy">Bu işyerinde zaten kayıtlı ${ROL_KISA[x.rol]} ataması var: ${atMevcut(x).map(m => `${esc(m.kisi)} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ")}</div><label><input type="checkbox" data-atmev="${esc(x.sicil + "|" + x.rol)}" ${x.mevcutOnay ? "checked" : ""} ${atCalisiyor ? "disabled" : ""}> Yine de gönder</label>` : ""}</td></tr>`).join("")}</table>
+        <div class="not">Panel her atamada süreyi Katip'in gösterdiği "gerekli asgari kısmi süre"den alır ve kısmi süreli yapar. Önce sicil ve T.C. Katip'te "Bul" ile doğrulanır; isim tutmazsa başvuru açılmaz. Katip tam süreli isterse o atama yapılmaz.</div>
+        <div class="not">Öğrenilen adımlar: ${kal}. Bir görevin adımları öğrenilmediyse panel açıkken Katip'te o görev için bir atamayı elle baştan sona yapın (Sözleşme Bilgileri sayfasında İleri'ye basana kadar). Panel adımları kaydeder, T.C. kaydedilmez.</div>
+        <div class="not" data-k="atmesaj"></div>
+        ${atCalisiyor ? `<button class="d kir" data-k="atdur">Durdur (sıradaki atamadan önce)</button>`
+          : `<button class="d ana" data-k="atgonder" ${n ? "" : "disabled"}>Atamaları gerçekleştir (${n})</button>${atKalan.length ? `<button class="d" data-k="atdevam">Kalanlara devam et (${atKalan.length})</button><button class="d kir" data-k="atvazgec">Vazgeç</button>` : ""}<button class="d" data-k="ponaykapat">Listeyi kapat</button>`}
+        ${atYarim.length ? `<div class="fk"><div class="f">Yarım kalan başvurular (${atYarim.length})</div>
+          ${atYarim.map(y => `<div class="r">${esc(y.firma || y.sicil)} · ${ROL_KISA[y.rol] || "?"} · başvuru no ${esc(y.id)} · ${ktSaat(y.t)}</div>`).join("")}
+          <div class="not uy">Bu başvurular hata yüzünden yarıda kaldı ve Katip'te taslak olarak duruyor olabilir. Panel iptal etmez; gerekirse Katip'te elle iptal edin.</div>
+          <button class="d" data-k="atyarimsil">Bu listeyi temizle</button></div>` : ""}</div>`;
+    }
+    function atBagla() {
+      const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
+      on("atgonder", () => atGonder(plan.filter(x => atHazir(x).ok).map(x => x.sicil + "|" + x.rol)));
+      on("atdevam", () => atGonder(atKalan));
+      on("atvazgec", () => { atKalan = []; atMesaj("Kalan atamalar gönderilmedi."); planCiz(); });
+      on("atdur", () => { atDur = true; atMesaj("Durduruluyor: şu anki atama bitince duracak."); });
+      on("atyarimsil", () => { atYarim = []; yaz(A_ATYARIM, atYarim); planCiz(); });
+      const el = $("plan"); if (el) el.querySelectorAll("[data-atmev]").forEach(c => c.onchange = () => { const x = plan.find(p => p.sicil + "|" + p.rol === c.getAttribute("data-atmev")); if (x) { x.mevcutOnay = c.checked; planKaydet(); planCiz(); } });
+      if (atMesajS[0]) atMesaj(atMesajS[0], atMesajS[1]);
+    }
     SZK.beOgren = (u, b, t) => {
       let yol; try { yol = new URL(u).pathname; } catch (e) { return; }
+      if (atKayit(yol, b, t)) return;
       if (/\/report\/exportdetail$/.test(yol)) { let rq = null; try { rq = JSON.parse(b); } catch (e) {} const g = rq && rq.body;
         if (g && g.id != null && /SOZLESME/i.test(String(g.reportSource || ""))) szIdOgren(g.id); return; }
       if (/guncellenmesi-gereken-sozlesmeleri-guncelle$/.test(yol)) {
