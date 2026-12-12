@@ -2923,7 +2923,7 @@
       yaz(A_SZKALIP, tcGibi(JSON.stringify(sakla)) ? null : sakla);
       sozDurum(`Panel sözleşme indirmeyi öğrendi. ${sozSec.length ? `Şimdi "Seçili sözleşmeleri indir"e basabilirsiniz (${sozSec.length} sözleşme).` : "Sözleşmeleri seçip \"Seçili sözleşmeleri indir\"e basabilirsiniz."}`);
     }
-    SZK.dinle = (z, v) => { szOgren(z, v).catch(() => {}); };
+    SZK.dinle = (z, v) => { if (szIdKural) return; szOgren(z, v).catch(() => {}); };
     async function szIstek(a, yer, deger) {
       const r = s => s == null ? s : s.split(yer).join(deger);
       const u = r(a.u), b = a.m === "GET" ? null : r(a.b), h = Object.assign({}, a.h || {}, a.hg || {});
@@ -2955,23 +2955,70 @@
     }
     const SZ_OGRET = "İndirmeden önce paneli bir kez öğretin: Katip'te Devam Eden sekmesinde herhangi bir sözleşme satırına basıp detayını açın, PDF kendiliğinden insin. Panel bunu görünce \"öğrendi\" yazar; sonra bu tuşa tekrar basın.";
     let szCalisiyor = false, szDur = false;
+    // ---- Katip'in kendi sözleşme indirme yolu (İlker'in elle indirmesinden, 12 Aralık 10:16) ----
+    // Detay açılınca sayfa önce /be/report/exportdetail ile raporu oluşturur (gövdede sözleşmenin Katip kimliği), sonra
+    // /be/report/downloadpdf?filePath=<dosya> ile PDF'i alır. Panel hangi liste alanının bu kimlik olduğunu İlker bir detay açınca öğrenir
+    // (tablodaki Sözleşme ID'si mi, Katip listesinin bir alanı mı). Yalnız okur; Katip'te hiçbir şeyi değiştirmez.
+    const A_SZIDKURAL = "katipCrm_v1_sozIdAlani";
+    let szIdKural = oku(A_SZIDKURAL) || null;
+    const szListeSatirlari = () => (SZK.ggListe || []).slice().reverse().flatMap(l => l.l);
+    const szUyar = (rec, r) => { const d = Object.values(r || {}).filter(v => v != null && typeof v !== "object").map(String), m = norm(d.join(" "));
+      return (rec.id && d.includes(String(rec.id))) || (rec.sicil && d.some(v => v.replace(/\D/g, "") === rec.sicil) && rec.kisi && m.includes(norm(rec.kisi))); };
+    function szIdOgren(E) {
+      if (szIdKural) return; E = String(E);
+      const x0 = szTaze() && SZK.satir.x, x = x0 && ((x0.id && Object.values(kt.hs || {}).find(r => r.id && String(r.id) === String(x0.id))) || x0);
+      if (x && x.id && String(x.id) === E) szIdKural = { alan: "#tabloId", t: Date.now() };
+      else {
+        const say = {};
+        for (const r of szListeSatirlari()) { if (x && !szUyar(x, r)) continue; for (const [f, v] of Object.entries(r)) if (v != null && typeof v !== "object" && String(v) === E) say[f] = (say[f] || 0) + 1; }
+        const alan = Object.keys(say).sort((a, b) => say[b] - say[a])[0];
+        if (alan) szIdKural = { alan, t: Date.now() };
+      }
+      if (szIdKural) { yaz(A_SZIDKURAL, szIdKural); szSonOgrenme = "tamam";
+        sozDurum(`Panel sözleşme indirmeyi öğrendi. ${sozSec.length ? `Şimdi "Seçili sözleşmeleri indir"e basabilirsiniz (${sozSec.length} sözleşme).` : "Sözleşmeleri seçip \"Seçili sözleşmeleri indir\"e basabilirsiniz."}`); }
+    }
+    function szKatipId(a) {
+      const rec = kt.hs[a]; if (!rec || !szIdKural) return "";
+      if (szIdKural.alan === "#tabloId") return rec.id || "";
+      const aday = new Set(); for (const r of szListeSatirlari()) if (r[szIdKural.alan] != null && szUyar(rec, r)) aday.add(String(r[szIdKural.alan]));
+      return aday.size === 1 ? [...aday][0] : "";
+    }
+    async function szKatipPdf(id) {
+      const y = await beIstek("/be/report/exportdetail", { type: "PDF", reportSource: "HIZMET_SOZLESME_SURECLERI_DETAY", id: /^\d+$/.test(String(id)) ? Number(id) : id });
+      if (y.durum === 401 || y.durum === 403) throw new Error("Katip izin vermedi (oturum bilgisi yenilenmeli)");
+      const dosya = y.j && y.j.responseStatus === "SUCCESS" && typeof y.j.body === "string" ? y.j.body : "";
+      if (!dosya) throw new Error("Katip raporu oluşturmadı" + (y.j && y.j.messages && y.j.messages.length ? ": " + y.j.messages.join(" ") : ""));
+      const h = Object.assign({}, SZK.beH || {}); for (const k of Object.keys(h)) if (/^content-(type|length)$/i.test(k)) delete h[k];
+      const g = await new Promise((ok, no) => {
+        const x = new XMLHttpRequest(); SZK.xo.call(x, "POST", (SZK.beKok || location.origin) + "/be/report/downloadpdf?filePath=" + encodeURIComponent(dosya), true);
+        x.withCredentials = true; x.responseType = "arraybuffer"; x.timeout = 60000;
+        for (const [k, v] of Object.entries(h)) try { SZK.xh.call(x, k, v); } catch (e) {}
+        x.onload = () => x.status >= 400 ? no(new Error("Katip yanıtı " + x.status)) : ok(x.response);
+        x.onerror = () => no(new Error("bağlantı hatası")); x.ontimeout = () => no(new Error("60 saniyede yanıt gelmedi"));
+        SZK.xs.call(x, null);
+      });
+      const v = await szVeri("application/pdf", g); if (!v || v.tur !== "pdf") throw new Error("Katip PDF yerine başka bir yanıt verdi");
+      return new Uint8Array(v.veri);
+    }
     async function szIndir() {
       if (szCalisiyor) return;
       const tum = sozFirmalar(), sec = new Set(sozSec), is = [];
       for (const f of tum) for (const x of f.l) if (sec.has(x.a)) is.push({ firma: f.firma, rol: x.rol, id: x.id, a: x.a });
       if (!is.length) return sozDurum("Seçili sözleşme yok.", true);
-      if (!SZK.kalip) { const s = oku(A_SZKALIP); if (s && s.adim) SZK.kalip = { tur: s.tur, adim: s.adim.map(a => Object.assign({}, a, { hg: {} })) }; }
+      const katipYolu = !!(szIdKural && SZK.beGoruldu);
+      if (!katipYolu && !SZK.kalip) { const s = oku(A_SZKALIP); if (s && s.adim) SZK.kalip = { tur: s.tur, adim: s.adim.map(a => Object.assign({}, a, { hg: {} })) }; }
       const k = SZK.kalip;
-      if (!k) return sozDurum(SZ_OGRET + (szSonOgrenme === "eslesmedi" || szSonOgrenme === "govde" ? "" : " Detayı açtığınız hâlde panel \"öğrendi\" demezse bunu Claude'a söyleyin."), true);
-      if (k.adim.some(a => (a.hAd || []).some(n => !(a.hg || {})[n]))) return sozDurum("Sayfa yenilendiği için Katip oturum bilgisi panelde yok. Devam Eden'de herhangi bir sözleşmenin detayını bir kez açın (PDF insin), sonra bu tuşa tekrar basın.", true);
+      if (!katipYolu && !k) return sozDurum(SZ_OGRET + (szSonOgrenme === "eslesmedi" || szSonOgrenme === "govde" ? "" : " Detayı açtığınız hâlde panel \"öğrendi\" demezse bunu Claude'a söyleyin."), true);
+      if (!katipYolu && k.adim.some(a => (a.hAd || []).some(n => !(a.hg || {})[n]))) return sozDurum("Sayfa yenilendiği için Katip oturum bilgisi panelde yok. Devam Eden'de herhangi bir sözleşmenin detayını bir kez açın (PDF insin), sonra bu tuşa tekrar basın.", true);
       szCalisiyor = true; szDur = false; const kullanilan = new Set(), sonuc = []; let ok = 0;
       try {
         for (let i = 0; i < is.length && !szDur; i++) {
           const x = is[i]; let ad = sozDosyaAdi(x.firma, x.rol), n = 2; while (kullanilan.has(ad)) ad = `${sozDosyaAdi(x.firma, x.rol)} (${n++})`; kullanilan.add(ad);
           sozDurum(`İniyor ${i + 1} / ${is.length}: ${ad}.pdf`);
           try {
-            if (!x.id) throw new Error("Sözleşme ID'si okunmadı");
-            const pdf = await szPdfAl(k, x.id);
+            let pdf;
+            if (katipYolu) { const kid = szKatipId(x.a); if (!kid) throw new Error("Katip listesinde eşlenemedi; Devam Eden sekmesini panel açıkken yeniden okutun"); pdf = await szKatipPdf(kid); }
+            else { if (!x.id) throw new Error("Sözleşme ID'si okunmadı"); pdf = await szPdfAl(k, x.id); }
             const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" })), el = document.createElement("a");
             el.href = url; el.download = ad + ".pdf"; kok.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
             ok++; sonuc.push({ ad, ok: true });
@@ -3121,6 +3168,8 @@
     }
     SZK.beOgren = (u, b, t) => {
       let yol; try { yol = new URL(u).pathname; } catch (e) { return; }
+      if (/\/report\/exportdetail$/.test(yol)) { let rq = null; try { rq = JSON.parse(b); } catch (e) {} const g = rq && rq.body;
+        if (g && g.id != null && /SOZLESME/i.test(String(g.reportSource || ""))) szIdOgren(g.id); return; }
       if (/guncellenmesi-gereken-sozlesmeleri-guncelle$/.test(yol)) {
         let rq = null; try { rq = JSON.parse(b); } catch (e) {}
         const f = rq && rq.body && Array.isArray(rq.body.filters) && rq.body.filters.find(f => f && f.fieldName === "keys");
