@@ -2900,6 +2900,33 @@
         for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else al(k, v); } })(b);
       return o;
     }
+    // Başvuru sayfasından okuma (İlker, 12 Aralık 11:06): çalışan sayısı ve tehlike sınıfı yalnız Katip'in atama başvurusunun son sayfasında
+    // (Bul ve T.C. sonrası) görünür. Panel başvuru açmaz; İlker kendi atama akışında o sayfaya geldiğinde, Katip'in o sayfa için zaten
+    // gönderdiği yanıttan çalışan sayısı, tehlike sınıfı ve kayıtlı uzman/hekim/DSP süresini okuyup karta yazar. Hiçbir tuşa basmaz, kaydetmez.
+    // T.C. ve kişi adı saklanmaz. Süre 0'dan büyükse o görevde atama var, 0 ise yok.
+    let akSicil = null;
+    function sureOzet(b) {
+      const ks = {}; const al = (ad, v) => { if (v == null || typeof v === "object" || v === "") return; const n = norm(String(ad || ""));
+        if (!/(sure|dakika)/.test(n) || /sozlesme suresi|gecerlilik/.test(n)) return;
+        const r = /(dsp|diger saglik)/.test(n) ? "dsp" : /(hekim|doktor|\bih\b)/.test(n) ? "ih" : /(uzman|\bigu\b|is guvenligi)/.test(n) ? "igu" : "";
+        const d = String(v).trim(); if (!r || !/^\d{1,5}$/.test(d)) return; if (ks[r] == null) ks[r] = parseInt(d, 10); };
+      (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
+        const ak = Object.keys(x).find(k => /(charname|label|name|title)$/i.test(k)), dk = Object.keys(x).find(k => /(capturedvalue|charvalue|value)$/i.test(k));
+        if (ak && dk && typeof x[ak] === "string") al(x[ak], x[dk]);
+        for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else al(k, v); } })(b);
+      return ks;
+    }
+    function akisOku(tur, rq, rs) {
+      if (tur === "rol") { const no = String(rq.body.rowId || ""); if (atTur(no)) akSicil = { s: no, t: Date.now() }; return; }
+      if (tur !== "upd" || !akSicil || Date.now() - akSicil.t > 30 * 60000 || !rs || rs.responseStatus !== "SUCCESS") return;
+      const b = rs.body || {}, o = bulOzet(b), ks = sureOzet(b);
+      if (o.cal == null && !o.teh && !Object.keys(ks).length) return;
+      const f = fBul[akSicil.s] || { a: "", cal: null, teh: "", nace: "" };
+      if (o.cal != null) f.cal = o.cal; if (o.teh) f.teh = o.teh; if (o.nace && !f.nace) f.nace = o.nace;
+      if (Object.keys(ks).length) f.ks = Object.assign(f.ks || {}, ks);
+      f.sayfa = Date.now(); f.t = Date.now(); fBul[akSicil.s] = f; yaz(A_FBUL, fBul);
+      if (acikIs === "plan") planCiz();
+    }
     async function firmaBulKatip(sicil) {
       const k = bulKalip[atTur(sicil)]; if (!k) return { hata: "ogrenmedi" };
       const govde = JSON.parse(JSON.stringify(k.govde), (kk, v) => v === "§SC§" ? sicil : v);
@@ -2948,8 +2975,9 @@
     function firmaBilgi(sicil) {
       const at = veri && Array.isArray(veri.atama) ? veri.atama.find(x => x.sicil === sicil) : null;
       const g = ktG.s[sicil], hs = Object.values(kt.hs).filter(x => x.sicil === sicil), fb = fBul[sicil] || null;
-      const calisan = g && g.c.length ? g.c[g.c.length - 1][1] : at && at.calisan != null ? at.calisan : fb && fb.cal != null ? fb.cal : null;
-      const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || (fb && fb.teh) || "";
+      const sy = fb && fb.sayfa ? fb : null; // başvuru sayfasından okunan değer en günceli
+      const calisan = sy && sy.cal != null ? sy.cal : g && g.c.length ? g.c[g.c.length - 1][1] : at && at.calisan != null ? at.calisan : fb && fb.cal != null ? fb.cal : null;
+      const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (sy && sy.teh) || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || (fb && fb.teh) || "";
       const rol = {};
       for (const r of ["igu", "ih", "dsp"]) {
         const a = tehlike && calisan != null ? asgariGorev(r, tehlike, calisan) : null;
@@ -2958,7 +2986,7 @@
         rol[r] = { dk: a ? (a.gerekmez ? 0 : a.dk) : null, tam: a ? a.tam : 0, dspDurum, mevcut,
           crmBeklemez: !!at && !at.roller.includes(r), crmKisi: at && at.crmKisi ? at.crmKisi[r] || "" : "" };
       }
-      return { sicil, firma: (g && g.a) || (at && at.firma) || (fb && fb.a) || "", calisan, tehlike, nace: (fb && fb.nace) || "", rol, crm: at, okundu: !!(g || hs.length || fb), katipBul: !!fb };
+      return { sicil, firma: (g && g.a) || (at && at.firma) || (fb && fb.a) || "", calisan, tehlike, nace: (fb && fb.nace) || "", ks: (fb && fb.ks) || null, sayfa: !!(fb && fb.sayfa), rol, crm: at, okundu: !!(g || hs.length || fb), katipBul: !!fb };
     }
     function adaylar(r, tehlike, kisiler) {
       return kisiler.filter(p => p.rol === r).map(p => {
@@ -3025,6 +3053,8 @@
           ${crmSatiri(f)}
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
           ${atTur(f.sicil) && (!f.firma || f.calisan == null || !f.tehlike) ? `<button class="d" data-pbul="${esc(f.sicil)}" ${bulCalisiyor ? "disabled" : ""}>Katip'te bul</button>` : ""}
+          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? "atama var" : "atama yok"})`).join(" · ")}</div>` : ""}
+          ${atTur(f.sicil) && (f.calisan == null || !f.tehlike) ? `<div class="not">Çalışan sayısı ya da tehlike sınıfı bilinmiyorsa: Katip'te bu işyeri için atama ekranını açıp Bul ve T.C. adımıyla son sayfaya gelin. Panel o sayfadaki bilgileri buraya yazar. Kaydetmeyin; başvuruyu Katip'te yarım bırakmayın.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
           <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${esc(f.nace)}` : ""}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
           <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
@@ -3131,7 +3161,7 @@
       const kayit = (z, tip, g, durum) => {
         if (SZK.izle && izAyniSite(z.u) && !/\.(js|css|png|jpe?g|gif|svg|woff2?|ttf|ico|map)(\?|$)/i.test(z.u)) {
           const k = Object.assign({}, z, { durum, tip });
-          try { k.cevap = typeof g === "string" ? g.slice(0, 80000) : abMi(g) ? (/(json|text)/i.test(tip || "") ? new TextDecoder().decode(g).slice(0, 80000) : `(ikili yanıt, ${g.byteLength} bayt)`) : g && g.size != null ? `(ikili yanıt, ${g.size} bayt)` : ""; } catch (e) { k.cevap = ""; }
+          try { k.cevap = typeof g === "string" ? g.slice(0, 1500000) : abMi(g) ? (/(json|text)/i.test(tip || "") ? new TextDecoder().decode(g).slice(0, 1500000) : `(ikili yanıt, ${g.byteLength} bayt)`) : g && g.size != null ? `(ikili yanıt, ${g.size} bayt)` : ""; } catch (e) { k.cevap = ""; }
           if (SZK.izle.l.length < 200) SZK.izle.l.push(k); if (SZK.izleCiz) try { SZK.izleCiz(); } catch (e) {}
         }
         if (!szTaze()) return;
@@ -3375,6 +3405,19 @@
         const q = [...x.searchParams.entries()].map(([k, v]) => `${k}=${izDeger(v, R, k)}`).join("&");
         return yol + (q ? "?" + q : ""); } catch (e) { return "?"; }
     }
+    // Büyük yanıtlarda (ör. başvuru sayfası) çalışan sayısı, tehlike sınıfı, süre gibi alanlar özette kesilmesin diye ayrıca listelenir.
+    // Etiketler ve değerler izDeger ile maskelenir; T.C., sicil ve kişi adı görünmez.
+    const IZ_ALAN = /(calisan|tehlike|sure|dakika|uzman|hekim|doktor|dsp|nace|unvan|sinif)/;
+    function izAlanlar(t, R) {
+      let j = null; try { j = typeof t === "string" && /^\s*[[{]/.test(t) ? JSON.parse(t) : null; } catch (e) { return ""; } if (!j) return "";
+      const l = [], gor = new Set(), ekle = (ad, v) => { if (l.length >= 60 || v == null || typeof v === "object") return; const a = String(ad).trim().slice(0, 60);
+        if (!a || R.ad.has(norm(a)) || /\d{5,}/.test(a)) return; const s = `${a} = ${izDeger(v, R, a)}`; if (!gor.has(s)) { gor.add(s); l.push(s); } };
+      (function g(x) { if (l.length >= 60) return; if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
+        const ak = Object.keys(x).find(k => /(charname|label|name|title)$/i.test(k)), dk = Object.keys(x).find(k => /(capturedvalue|charvalue|value)$/i.test(k));
+        if (ak && dk && typeof x[ak] === "string" && IZ_ALAN.test(norm(x[ak]))) ekle(x[ak], x[dk]);
+        for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else if (IZ_ALAN.test(norm(k))) ekle(k, v); } })(j);
+      return l.join(" · ");
+    }
     function izOzet() {
       const iz = SZK.izle || SZK.izleSon; if (!iz) return "";
       const R = izReferans(), l = iz.l.filter(z => z.m !== "GET" || /\/(be|api)\//i.test(z.u));
@@ -3386,6 +3429,7 @@
         else if (z.b !== null && z.b !== undefined) satir.push(`   gövde: ${izMetin(z.b, R).slice(0, 12000)}`);
         else if (z.b === undefined && z.m !== "GET") satir.push("   gövde: okunamadı (ikili ya da özel biçim)");
         satir.push(`   yanıt: ${izMetin(z.cevap, R).slice(0, 8000)}`);
+        const al2 = izAlanlar(z.cevap, R); if (al2) satir.push(`   alanlar: ${al2}`);
       });
       return satir.join("\n");
     }
@@ -3486,6 +3530,7 @@
       if (atCalisiyor) return true;
       let rq = null, rs = null; try { rq = JSON.parse(b); } catch (e) {} try { rs = JSON.parse(t); } catch (e) {}
       if (!rq || !rq.body || !rs) return true;
+      try { akisOku(tur, rq, rs); } catch (e) { /* */ }
       if (tur === "rol") try { bulOgren(yol, rq, rs); } catch (e) { /* */ }
       if (tur === "submit") { atKayitA = rq.body.operationType === "ADD" ? { adim: [], t: Date.now() } : null; }
       if (!atKayitA) return true;
