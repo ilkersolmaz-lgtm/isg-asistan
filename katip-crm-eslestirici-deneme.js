@@ -2680,9 +2680,8 @@
     // Excel: Katip'in kendi dışa aktarımı (report/exportlist → report/downloadxlsx). PDF: Katip'in kendi detay raporu
     // (report/exportdetail, reportSource PERSONEL_SOZLESME_SURECLERI_DETAY, id = listedeki sozlesmeId → report/downloadpdf).
     // Dosya adı "Ad Soyad - İGU.pdf" (İH, DSP), İlker 07:37. Yalnız okur; Katip'te hiçbir şeyi değiştirmez.
-    const A_PSEXP = "katipCrm_v1_psExport", A_PSTUM = "katipCrm_v1_psTumListe";
     const PS_EXP_DEVAM = { reportSource: "ISG_PERSONEL_SOZLESME_SURECI_DISA_AKTAR", reportQuery: { sortOrder: "DESC", pageIndex: 0, pageSize: 100, filters: [], sortColumn: "sozlesmeId" } };
-    let psExpOgr = oku(A_PSEXP) || [], psTumYol = oku(A_PSTUM) || null, psSec = [], psKapsam = "devam", psAra = "", psCalisiyor = false, psDurS = false, psMesaj = ["", false];
+    let psSec = [], psKapsam = "devam", psAra = "", psCalisiyor = false, psDurS = false, psMesaj = ["", false];
     async function beDosya(yol, dosya, tip) {
       const h = Object.assign({}, SZK.beH || {}); for (const k of Object.keys(h)) if (/^content-(type|length)$/i.test(k)) delete h[k];
       return new Promise((ok, no) => {
@@ -2705,35 +2704,11 @@
       if (!(b[0] === 0x50 && b[1] === 0x4B)) throw new Error("Katip Excel yerine başka bir yanıt verdi");
       disaIndir(g, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ad);
     }
-    // Katip'in kendi Dışa Aktar tuşu ya da "Tüm" listesi panel açıkken kullanılırsa panel isteği öğrenir (yol ve süzgeçler; oturum bilgisi değil).
-    function psOgren(yol, b) {
-      let rq = null; try { rq = JSON.parse(b); } catch (e) {} const g = rq && rq.body; if (!g || tcGibi(JSON.stringify(g))) return;
-      if (/\/report\/exportlist$/.test(yol) && /PERSONEL/i.test(String(g.reportSource || ""))) {
-        const k = { reportSource: g.reportSource, reportQuery: g.reportQuery || {} }, js = JSON.stringify(k);
-        if (!psExpOgr.some(e => JSON.stringify(e) === js)) { psExpOgr.push(k); while (psExpOgr.length > 6) psExpOgr.shift(); yaz(A_PSEXP, psExpOgr); }
-        return;
-      }
-      const m = yol.match(/\/be\/bsn-inter-instance\/personel-sozlesmesi[^/]*\/([^/]+)$/);
-      if (m && m[1] !== "ongoing" && /(all|tum|list|search|history)/i.test(m[1]) && Array.isArray(g.filters)) { psTumYol = { yol, filters: g.filters }; yaz(A_PSTUM, psTumYol); if (acikIs === "psz") psCiz(); }
-    }
-    const psExpTum = () => psExpOgr.slice().reverse().find(e => JSON.stringify(e) !== JSON.stringify(PS_EXP_DEVAM) && (e.reportSource !== PS_EXP_DEVAM.reportSource || (e.reportQuery && (e.reportQuery.filters || []).length)));
     const psDosyaAdi = x => `${String(x.kisi || "Personel").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 150)} - ${ROL_KISA[x.rol] || "Sözleşme"}`;
     const psDurum = (m, uy) => { psMesaj = [m, !!uy]; const d = $("pszmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
-    async function psTumOku() {
-      if (!psTumYol) return null;
-      const l = [];
-      for (let s = 0; s < 60; s++) {
-        const y = await beIstek(psTumYol.yol, { sortOrder: "DESC", pageIndex: s, pageSize: 100, filters: psTumYol.filters || [], sortColumn: "sozlesmeId" });
-        if (y.durum >= 400 || !y.j || (y.j.responseStatus && y.j.responseStatus !== "SUCCESS")) throw new Error("Katip tüm sözleşmeler listesini vermedi");
-        const r = satirDizisi(y.j) || []; l.push(...r); if (r.length < 100) break;
-      }
-      return l.map(r => { const no = alAl(r, /SertifikaNo$/i), ns = norm(no), tip = alAl(r, /SertifikaTipi$/i);
-        return { id: alAl(r, /^sozlesmeId$/), kisi: alAl(r, /AdSoyad$/i), rol: /^i?gu\b/.test(ns) ? "igu" : /^ih\b/.test(ns) ? "ih" : /^dsp\b/.test(ns) ? "dsp" : sertifikaRol(tip),
-          durumAd: alAl(r, /^sozlesmeStatu$/), bas: alAl(r, /BaslangicTarihi$/i), sure: alAl(r, /^calismaSuresi$/) }; }).filter(x => x.id && x.kisi);
-    }
-    let psTumL = null;
-    const psListesi = () => psKapsam === "tum" && psTumL ? psTumL
-      : Object.values(kt.ps).filter(p => p.id && (psKapsam === "tum" || p.durum === "devam")).map(p => ({ id: p.id, kisi: p.kisi, rol: p.rol, durumAd: { devam: "Devam ediyor", bekliyor: "Onay bekliyor", sonlanmis: "Sonlanmış", iptal: "İptal / başarısız" }[p.durum] || "", bas: p.bas, sure: p.sure }));
+    // "Tüm" = Katip'in personel listesinin verdiği bütün satırlar (devam eden + onay bekleyen). Katip'te ayrı bir "Tüm" sekmesi yok
+    // (İlker, 12 Aralık 08:36); sonlanmış sözleşmeler Katip'ten topluca alınamıyor.
+    const psListesi = () => Object.values(kt.ps).filter(p => p.id && (psKapsam === "tum" || p.durum === "devam")).map(p => ({ id: p.id, kisi: p.kisi, rol: p.rol, durumAd: { devam: "Devam ediyor", bekliyor: "Onay bekliyor", sonlanmis: "Sonlanmış", iptal: "İptal / başarısız" }[p.durum] || "", bas: p.bas, sure: p.sure }));
     async function psPdf(id) {
       const y = await beIstek("/be/report/exportdetail", { type: "PDF", reportSource: "PERSONEL_SOZLESME_SURECLERI_DETAY", id: /^\d+$/.test(String(id)) ? Number(id) : id });
       if (y.durum === 401 || y.durum === 403) throw new Error("Katip izin vermedi (oturum bilgisi yenilenmeli)");
@@ -2762,15 +2737,13 @@
       const el = $("kt"); if (!el || acikIs !== "psz") return;
       const l0 = psListesi(), k = norm(psAra).split(/\s+/).filter(Boolean), l = k.length ? l0.filter(x => k.every(w => norm(x.kisi).includes(w))) : l0, sec = new Set(psSec);
       const SIRA = { igu: 0, ih: 1, dsp: 2 }; l.sort((a, b) => (SIRA[a.rol] ?? 3) - (SIRA[b.rol] ?? 3) || a.kisi.localeCompare(b.kisi, "tr"));
-      const tumNot = psKapsam !== "tum" ? "" : psTumL ? `<div class="not">Tüm sözleşmeler listesi Katip'ten okundu (${psTumL.length}).</div>`
-        : psTumYol ? `<div class="not">Tüm sözleşmeler için "Listeyi Katip'ten oku"ya basın.</div>`
-        : `<div class="not uy">Panel şimdilik yalnız devam eden ve onay bekleyen sözleşmeleri okuyabiliyor; sonlanmışlar da gelsin isterseniz Katip › İSG Personel Sözleşme Süreci'nde "Tüm" sekmesini panel açıkken bir kez açın, panel öğrenir.</div>`;
+      const tumNot = "";
       el.innerHTML = `<div class="not">Sözleşmeleri seçip "Seçili personel sözleşmelerini indir"e basın; her dosya "Ad Soyad - İGU.pdf" (İH, DSP) adıyla iner. Panel Katip'te hiçbir tuşa basmaz, hiçbir şey kaydetmez.</div>
         <div class="r"><label><input type="radio" name="pskap" data-pskap="devam" ${psKapsam === "devam" ? "checked" : ""}> Devam edenler</label>
-          <label><input type="radio" name="pskap" data-pskap="tum" ${psKapsam === "tum" ? "checked" : ""}> Tüm sözleşmeler</label></div>
+          <label><input type="radio" name="pskap" data-pskap="tum" ${psKapsam === "tum" ? "checked" : ""}> Listedeki tüm sözleşmeler (onay bekleyenler dahil)</label></div>
         ${tumNot}
         <button class="d" data-k="psoku">Listeyi Katip'ten oku</button>
-        <button class="d" data-k="psexcel">${psKapsam === "tum" ? "Tüm personel sözleşmeleri" : "Devam eden personel sözleşmeleri"}: Excel indir</button>
+        <button class="d" data-k="psexcel" title="Katip'in kendi dışa aktarımı: personel sözleşme listesinin tamamı">Personel sözleşmeleri listesini Excel indir</button>
         <input data-k="psara" placeholder="Ad soyad ile ara..." value="${esc(psAra)}">
         <div class="not">${l0.length} sözleşme${l.length !== l0.length ? `, ${l.length} tanesi aramaya uyuyor` : ""} · ${psSec.length} seçili</div>
         <button class="d" data-k="pstumu">${k.length ? "Gösterilenleri seç" : "Tümünü seç"}</button><button class="d kir" data-k="pstemiz">Seçimi temizle</button>
@@ -2783,13 +2756,10 @@
       el.querySelectorAll("[data-pskap]").forEach(r => r.onchange = () => { psKapsam = r.getAttribute("data-pskap"); psSec = []; psCiz(); });
       const ara = $("psara"); let z = null; if (ara) ara.oninput = () => { clearTimeout(z); z = setTimeout(() => { psAra = ara.value; psCiz(); const a = $("psara"); if (a) { a.focus(); a.setSelectionRange(a.value.length, a.value.length); } }, 250); };
       on("psoku", async () => {
-        if (psKapsam === "tum" && psTumYol) { try { psDurum("Tüm sözleşmeler okunuyor…"); psTumL = await psTumOku(); psDurum(`${psTumL.length} sözleşme okundu.`); } catch (e) { psDurum(e.message, true); } psCiz(); return; }
         if (await psApiOku(psDurum, true)) psDurum(`Katip'ten ${Object.keys(kt.ps).length} personel sözleşmesi okundu.`); psCiz(); });
       on("psexcel", async () => {
         if (!SZK.beGoruldu) return psDurum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra tekrar basın.", true);
-        const tum = psKapsam === "tum", g = tum ? psExpTum() : PS_EXP_DEVAM;
-        if (!g) return psDurum(`Tüm sözleşmelerin Excel'i için Katip'in hangi listeyi verdiği henüz bilinmiyor. Katip › İSG Personel Sözleşme Süreci'nde "Tüm" sekmesini açıp Katip'in kendi "Dışa Aktar" tuşuna panel açıkken bir kez basın; panel öğrenir, bundan sonra buradan iner.`, true);
-        try { psDurum("Katip Excel'i hazırlıyor…"); await katipExcel(g, `Personel_Sozlesmeleri_${tum ? "Tumu" : "Devam_Eden"}_${ktGun()}.xlsx`); psDurum("Excel indi."); }
+        try { psDurum("Katip Excel'i hazırlıyor…"); await katipExcel(PS_EXP_DEVAM, `Personel_Sozlesmeleri_${ktGun()}.xlsx`); psDurum("Excel indi."); }
         catch (e) { psDurum(e.message, true); } });
       on("pstumu", () => { for (const x of l) if (!psSec.includes(String(x.id))) psSec.push(String(x.id)); psCiz(); });
       on("pstemiz", () => { psSec = []; psCiz(); });
@@ -3602,7 +3572,6 @@
     SZK.beOgren = (u, b, t) => {
       let yol; try { yol = new URL(u).pathname; } catch (e) { return; }
       if (atKayit(yol, b, t)) return;
-      try { psOgren(yol, b); } catch (e) {}
       if (/\/report\/exportdetail$/.test(yol)) { let rq = null; try { rq = JSON.parse(b); } catch (e) {} const g = rq && rq.body;
         if (g && g.id != null && /SOZLESME/i.test(String(g.reportSource || "")) && !/PERSONEL/i.test(String(g.reportSource || ""))) szIdOgren(g.id); return; }
       if (/guncellenmesi-gereken-sozlesmeleri-guncelle$/.test(yol)) {
