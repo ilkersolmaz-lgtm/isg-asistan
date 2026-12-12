@@ -2011,6 +2011,7 @@
         <button class="is" data-git="plan"><i>6</i><span><b>Çoklu atama yap</b><small>Firma altında kişi seç, plana ekle, sonra hepsini birden <span data-oz="plan"></span></small></span></button>
         <button class="is" data-git="canli"><i>7</i><span><b>Aynı rolde birden fazla sözleşme</b><small>Bir işyerinde aynı görevde iki kişi <span data-oz="canli"></span></small></span></button>
         <button class="is" data-git="soz"><i>8</i><span><b>Çoklu hizmet sözleşmesi</b><small>Firmaları arayın, sözleşmeleri seçin, topluca indirin <span data-oz="soz"></span></small></span></button>
+        <button class="is" data-git="gunc"><i>9</i><span><b>Toplu sözleşme güncelle</b><small>Güncellenmesi Gereken sözleşmeleri asgari süreye topluca güncelleyin <span data-oz="gunc"></span></small></span></button>
         <button class="is ikincil" data-git="ayar"><i>⚙</i><span><b>Ayarlar</b><small>Sayfa geçme, okunan satırları temizleme</small></span></button>
       </div><div class="mesaj" data-k="menumesaj"></div></div>
       <div class="v" data-k="v-is" hidden><div class="isbas"><button class="geri" data-k="anamenu">← Ana menü</button><b data-k="isad"></b></div>
@@ -2018,6 +2019,7 @@
         <div class="i" data-k="plan" data-is="plan"></div>
         <div class="i" data-k="canli" data-is="canli"></div>
         <div class="i" data-k="soz" data-is="soz"></div>
+        <div class="i" data-k="gunc" data-is="gunc"></div>
         <div class="i" data-k="ic" data-is="ic"></div>
       </div>
       </div></div>`;
@@ -2046,8 +2048,8 @@
     // Tek menü (İlker, 11 Aralık 22:39: "tek menü olsun… Kafa karışıklığı olmasın"): CRM'deki menünün aynısı, Katip işleri ayrı satırlarda.
     // Öteki sitede çalışan satır da görünür; basınca hangi sitede açılacağı yazar. Açık iş bu tarayıcıda hatırlanır.
     const IS_AD = { esles: "Atama kontrolü: aşağı çekme listesi", pers: "Personel kalan süreleri", ay: "Aylık çalışan sayısı", oku: "Katip'i oku",
-      plan: "Çoklu atama yap", canli: "Aynı rolde birden fazla sözleşme", soz: "Çoklu hizmet sözleşmesi", ayar: "Ayarlar" };
-    const IS_KUTU = { esles: "ic", pers: "kt", ay: "kt", oku: "kt", ayar: "kt", plan: "plan", canli: "canli", soz: "soz" };
+      plan: "Çoklu atama yap", canli: "Aynı rolde birden fazla sözleşme", soz: "Çoklu hizmet sözleşmesi", gunc: "Toplu sözleşme güncelle", ayar: "Ayarlar" };
+    const IS_KUTU = { esles: "ic", pers: "kt", ay: "kt", oku: "kt", ayar: "kt", plan: "plan", canli: "canli", soz: "soz", gunc: "gunc" };
     let acikIs = null;
     const git = ad => {
       $("menumesaj").textContent = "";
@@ -2060,6 +2062,7 @@
       if (IS_KUTU[acikIs] === "kt") { ktMod = { pers: "pers", ay: "ay", ayar: "ayar" }[acikIs] || "oku"; ktCiz(); }
       if (acikIs === "plan") planCiz();
       if (acikIs === "soz") sozCiz();
+      if (acikIs === "gunc") ggCiz();
     };
     kok.querySelectorAll("[data-git]").forEach(b => b.onclick = () => git(b.getAttribute("data-git")));
     $("anamenu").onclick = () => git(null);
@@ -2230,7 +2233,7 @@
     // Panel Katip'te hiçbir tuşa basmaz, sayfa değiştirmez. T.C. yalnız bu sekmenin belleğinde tutulur, kaydedilmez; inen Excel'e geçer.
     const A_KT = "katipCrm_v1_ktTopla", A_KTG = "katipCrm_v1_ktGecmis";
     let kt = oku(A_KT) || { ps: {}, hs: {}, oz: {}, t: {} }, ktG = oku(A_KTG) || { gunler: [], s: {} };
-    for (const k of ["ps", "hs", "oz", "t"]) kt[k] = kt[k] || {};
+    for (const k of ["ps", "hs", "oz", "t", "gg"]) kt[k] = kt[k] || {};
     const tcBellek = new Map(), ktGun = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
     const ktSaat = t => { if (!t) return ""; const d = new Date(t); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
     const tcsiz = o => { const c = Object.assign({}, o); c.tc = tcMaske(c.tc); return c; };
@@ -2252,7 +2255,15 @@
           // (İlker'e soruluyor). Satır anahtarlarında T.C. tutulmaz.
           const sek = sekmeSimdi();
           if (sek === "tum") continue;
-          if (sek === "guncel") { satirlar.forEach(r => ozt.gg.push(norm(r.join(" ")).replace(/\b\d{11}\b/g, "#").slice(0, 300))); continue; }
+          if (sek === "guncel") { satirlar.forEach(r => ozt.gg.push(norm(r.join(" ")).replace(/\b\d{11}\b/g, "#").slice(0, 300)));
+            // Toplu sözleşme güncelleme için satırlar ayrıca tutulur (T.C. yok); aylık sayıma ve sözleşme listesine katılmaz.
+            const gs = pkSozlesmeler(B, satirlar);
+            if (gs && gs.length) { const N = B.map(norm), iU = N.findIndex(h => /hizmet alan.*unvan/.test(h)), iS = N.findIndex(h => /hizmet alan.*(sgk|detsis)/.test(h)), un = {};
+              if (iU >= 0 && iS >= 0) satirlar.forEach(r => { const sc = String(r[iS] || "").replace(/\D/g, ""); if (sc && r[iU]) un[sc] = r[iU]; });
+              for (const x of gs) { const a = pkAnahtar(x), g = ktG.s[x.sicil], esk = kt.gg[a] || {};
+                kt.gg[a] = Object.assign(x, { firma: un[x.sicil] || (g && g.a) || esk.firma || "", t: simdi, key: esk.key || "", bitti: esk.bitti || null }); }
+              kt.t.gg = simdi; degisti = true; }
+            continue; }
           const sz = pkSozlesmeler(B, satirlar);
           if (sz) for (const x of sz) { kt.hs[pkAnahtar(x)] = x; kt.t.hs = simdi; degisti = true; ozt[x.dur === "devam" ? "devam" : "bek"].push(pkAnahtar(x)); }
           // Süre kolonu yoksa satırlar yine sayılır (sekme ve tam okuma için); sözleşme kaydı tutulmaz.
@@ -2263,7 +2274,7 @@
           for (const x of pkKisiler(B, satirlar) || []) { ozt.oz.push(norm(x.ad) + "|" + x.rol); kt.oz[norm(x.ad) + "|" + x.rol] = tcsiz(x); kt.t.oz = simdi; degisti = true; }
         }
       }
-      if (degisti) { yaz(A_KT, kt); ktCiz(); canliCoklu(); if (acikIs === "soz") sozListe(); }
+      if (degisti) { yaz(A_KT, kt); ktCiz(); canliCoklu(); if (acikIs === "soz") sozListe(); if (acikIs === "gunc") ggCiz(); }
       ozt.degisti = degisti; return ozt;
     }
     const exceljsYukle = () => window.ExcelJS ? Promise.resolve(window.ExcelJS) : new Promise((ok, no) => {
@@ -2635,7 +2646,7 @@
       on("ktdur", () => { gezDur = true; });
       on("ktogret", () => sonrakiOgret(durum));
       on("ktogsil", () => { yaz(A_KSONRAKI, null); durum("Öğretilen sayfalama kaydı silindi. Panel açık sayfadan sonraki numarayı kendisi bulur."); });
-      on("ktsil", () => { kt = { ps: {}, hs: {}, oz: {}, t: {}, tam: {} }; tcBellek.clear(); yaz(A_KT, kt); ktSon = ["", false]; ktCiz(); canliCoklu(); });
+      on("ktsil", () => { kt = { ps: {}, hs: {}, oz: {}, t: {}, tam: {}, gg: {} }; tcBellek.clear(); yaz(A_KT, kt); ktSon = ["", false]; ktCiz(); canliCoklu(); });
     }
     // ---------- Çoklu atama yap (İlker, 11 Aralık 22:41–23:03; örnek: Katip Otomasyonu'nun Çoklu Atama ekranı) ----------
     // Firma kartında her gerekli görev için kişi seçilir, "Atama planına ekle" ile plana sabitlenir (bu tarayıcıda saklanır, sayfa
@@ -2829,7 +2840,7 @@
       const kayit = (z, tip, g, durum) => {
         if (SZK.izle && izAyniSite(z.u) && !/\.(js|css|png|jpe?g|gif|svg|woff2?|ttf|ico|map)(\?|$)/i.test(z.u)) {
           const k = Object.assign({}, z, { durum, tip });
-          try { k.cevap = typeof g === "string" ? g.slice(0, 20000) : abMi(g) ? (/(json|text)/i.test(tip || "") ? new TextDecoder().decode(g).slice(0, 20000) : `(ikili yanıt, ${g.byteLength} bayt)`) : g && g.size != null ? `(ikili yanıt, ${g.size} bayt)` : ""; } catch (e) { k.cevap = ""; }
+          try { k.cevap = typeof g === "string" ? g.slice(0, 80000) : abMi(g) ? (/(json|text)/i.test(tip || "") ? new TextDecoder().decode(g).slice(0, 80000) : `(ikili yanıt, ${g.byteLength} bayt)`) : g && g.size != null ? `(ikili yanıt, ${g.size} bayt)` : ""; } catch (e) { k.cevap = ""; }
           if (SZK.izle.l.length < 200) SZK.izle.l.push(k); if (SZK.izleCiz) try { SZK.izleCiz(); } catch (e) {}
         }
         if (!szTaze()) return;
@@ -2841,6 +2852,8 @@
       XP.open = function (m, u) { try { this.__ksz = { y: "xhr", m: String(m || "GET").toUpperCase(), u: new URL(String(u), location.href).href, h: {} }; } catch (e) {} return SZK.xo.apply(this, arguments); };
       XP.setRequestHeader = function (k, v) { try { if (this.__ksz) this.__ksz.h[k] = String(v); } catch (e) {} return SZK.xh.apply(this, arguments); };
       XP.send = function (b) {
+        try { const z = this.__ksz; if (z && /\/be\//.test(z.u) && izAyniSite(z.u)) { SZK.beH = Object.assign({}, z.h); SZK.beKok = new URL(z.u).origin; SZK.beGoruldu = Date.now();
+          const gb = typeof b === "string" ? b : null; this.addEventListener("load", () => { try { if (SZK.beOgren) SZK.beOgren(z.u, gb, this.responseType === "" || this.responseType === "text" ? this.responseText : this.responseType === "json" ? JSON.stringify(this.response) : null); } catch (e) {} }); } } catch (e) {}
         try { const z = this.__ksz; if (z && (szTaze() || SZK.izle)) { z.b = typeof b === "string" ? b : b == null ? null : undefined; z.form = izForm(b);
           this.addEventListener("load", () => { try { const rt = this.responseType;
             kayit(z, this.getResponseHeader("content-type") || "", rt === "" || rt === "text" ? this.responseText : rt === "json" ? JSON.stringify(this.response) : this.response, this.status); } catch (e) {} }); } } catch (e) {}
@@ -2850,6 +2863,10 @@
         SZK.fo = window.fetch;
         window.fetch = function (girdi, ayar) {
           const p = SZK.fo.apply(this, arguments);
+          try { const istek0 = typeof girdi === "string" || (typeof URL !== "undefined" && girdi instanceof URL) ? null : girdi, u0 = new URL(String(istek0 ? istek0.url : girdi), location.href).href;
+            if (/\/be\//.test(u0) && izAyniSite(u0)) { const h0 = {}; try { new Headers((ayar && ayar.headers) || (istek0 && istek0.headers) || {}).forEach((v, k) => { h0[k] = v; }); } catch (e) {}
+              SZK.beH = h0; SZK.beKok = new URL(u0).origin; SZK.beGoruldu = Date.now(); const gb = ayar && typeof ayar.body === "string" ? ayar.body : null;
+              p.then(r => r.clone().text()).then(t => { if (SZK.beOgren) SZK.beOgren(u0, gb, t); }).catch(() => {}); } } catch (e) {}
           try { if (szTaze() || SZK.izle) { const istek = typeof girdi === "string" || (typeof URL !== "undefined" && girdi instanceof URL) ? null : girdi;
             const z = { y: "fetch", m: String((ayar && ayar.method) || (istek && istek.method) || "GET").toUpperCase(), u: new URL(String(istek ? istek.url : girdi), location.href).href, h: {},
               b: ayar && typeof ayar.body === "string" ? ayar.body : ayar && ayar.body != null ? undefined : null, form: izForm(ayar && ayar.body) };
@@ -3028,9 +3045,9 @@
         satir.push(`${i + 1}. ${z.m} ${izYol(z.u, R)} → ${z.durum == null ? "?" : z.durum}`);
         const bas = Object.keys(z.h || {}).filter(k => !/^(accept|content-type|accept-language)$/i.test(k)); if (bas.length) satir.push(`   başlıklar: ${bas.join(", ")}`);
         if (z.form) satir.push(`   gövde (form): ${izYapi(Object.fromEntries(z.form), R, "", 0)}`);
-        else if (z.b !== null && z.b !== undefined) satir.push(`   gövde: ${izMetin(z.b, R).slice(0, 2500)}`);
+        else if (z.b !== null && z.b !== undefined) satir.push(`   gövde: ${izMetin(z.b, R).slice(0, 12000)}`);
         else if (z.b === undefined && z.m !== "GET") satir.push("   gövde: okunamadı (ikili ya da özel biçim)");
-        satir.push(`   yanıt: ${izMetin(z.cevap, R).slice(0, 1500)}`);
+        satir.push(`   yanıt: ${izMetin(z.cevap, R).slice(0, 8000)}`);
       });
       return satir.join("\n");
     }
@@ -3050,6 +3067,151 @@
       on("izkop", async () => { const t = izOzet(); try { await navigator.clipboard.writeText(t); izMesaj = "Özet kopyalandı; Claude'a yapıştırın."; } catch (e) { izMesaj = "Kopyalanamadı; aşağıdaki özeti seçip kopyalayın."; } izCiz(); });
     }
     SZK.izleCiz = () => { if (SZK.izle && $("izkutu")) { const r = $("izkutu").querySelector(".r.ok"); if (r) r.innerHTML = `<b>İzleniyor:</b> ${SZK.izle.l.length} istek kaydedildi.`; } };
+    // ---- Toplu sözleşme güncelleme (İlker, 12 Aralık 10:09–10:11) ----
+    // Katip'te Güncellenmesi Gereken sekmesinde satır işaretlenip üstteki "asgari süreye güncelle" tuşuna basılınca Katip yeni süreyi kendisi
+    // hesaplayıp yazar (guncellenmesi-gereken-sozlesmeleri-guncelle; gövdede işaretlenen satırların anahtarları). Panel aynı isteği, İlker
+    // listeyi görüp "Güncellemeleri gerçekleştir"e bastıktan sonra satır satır gönderir; her satırın sonucunu yazar, hata olursa durup sorar.
+    // Satırın anahtarı Katip'in kendi liste yanıtından okunur. Liste yanıtları yalnız bu sekmenin belleğinde tutulur (T.C. ve ad içerir).
+    const A_GGKURAL = "katipCrm_v1_ggAnahtarAlani";
+    const GG_YOL = "/be/bsn-inter-instance/hizmet-sozlesmesi-surec/guncellenmesi-gereken-sozlesmeleri-guncelle";
+    let ggKural = oku(A_GGKURAL) || null;
+    const ggListe = SZK.ggListe || (SZK.ggListe = []);
+    let ggSec = [], ggMesaj = ["", false], ggCalisiyor = false, ggDur = false, ggKalan = [];
+    const ggSonuc = SZK.ggSonuc || (SZK.ggSonuc = {});
+    const ggDurum = (m, uy) => { ggMesaj = [m, !!uy]; const d = $("ggmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    function satirDizisi(j) {
+      if (!j || typeof j !== "object") return null;
+      const b = j.body !== undefined ? j.body : j;
+      if (b && Array.isArray(b.tableData)) return b.tableData;
+      if (Array.isArray(b) && b.length && b[0] && typeof b[0] === "object") return b;
+      if (b && typeof b === "object") for (const v of Object.values(b)) if (Array.isArray(v) && v.length && v[0] && typeof v[0] === "object" && Object.keys(v[0]).length > 3) return v;
+      return null;
+    }
+    const ggDegerler = r => Object.values(r || {}).filter(v => v != null && typeof v !== "object").map(String);
+    function ggEsle() {
+      if (!ggKural) return 0; let n = 0;
+      for (const x of Object.values(kt.gg || {})) {
+        let k = "";
+        if (ggKural.alan === "#tabloId") k = x.id || "";
+        else {
+          const aday = new Set();
+          for (let i = ggListe.length - 1; i >= 0; i--) for (const r of ggListe[i].l) {
+            if (r[ggKural.alan] == null) continue;
+            const d = ggDegerler(r), metin = norm(d.join(" "));
+            const idUyar = x.id && d.includes(String(x.id));
+            const kisiUyar = x.sicil && d.some(v => v.replace(/\D/g, "") === x.sicil) && x.kisi && metin.includes(norm(x.kisi));
+            if (idUyar || kisiUyar) aday.add(String(r[ggKural.alan]));
+          }
+          if (aday.size === 1) k = [...aday][0];
+        }
+        if (k && k !== x.key) { x.key = k; n++; }
+      }
+      if (n) yaz(A_KT, kt);
+      return n;
+    }
+    function ggOgren(keys) {
+      const say = {};
+      for (const l of ggListe) for (const r of l.l) for (const [f, v] of Object.entries(r)) if (v != null && typeof v !== "object" && keys.includes(String(v))) (say[f] = say[f] || new Set()).add(String(v));
+      const alan = Object.keys(say).find(f => say[f].size === new Set(keys).size);
+      if (alan) ggKural = { alan, t: Date.now() };
+      else if (Object.values(kt.gg || {}).some(x => x.id && keys.includes(String(x.id)))) ggKural = { alan: "#tabloId", t: Date.now() };
+      if (!ggKural) { ggDurum("Katip'te elle yapılan güncelleme görüldü ama anahtar, okunan listede bulunamadı. Panel açıkken Güncellenmesi Gereken sekmesini 5. satırla okutup bir satırı yeniden elle güncelleyin.", true); return; }
+      yaz(A_GGKURAL, ggKural); ggEsle(); ggDurum("Panel Katip'in güncelleme anahtarını öğrendi. Şimdi satırları seçip listeyi kontrol edebilirsiniz.");
+      if (acikIs === "gunc") ggCiz();
+    }
+    SZK.beOgren = (u, b, t) => {
+      let yol; try { yol = new URL(u).pathname; } catch (e) { return; }
+      if (/guncellenmesi-gereken-sozlesmeleri-guncelle$/.test(yol)) {
+        let rq = null; try { rq = JSON.parse(b); } catch (e) {}
+        const f = rq && rq.body && Array.isArray(rq.body.filters) && rq.body.filters.find(f => f && f.fieldName === "keys");
+        const keys = f && Array.isArray(f.value) ? f.value.map(String) : []; if (!keys.length) return;
+        if (!ggKural) ggOgren(keys);
+        // Katip'in kendi tuşuyla güncellenen satırlar panelde de "yapıldı" görünür; panel onları ikinci kez göndermez.
+        let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+        if (j && j.responseStatus === "SUCCESS" && Array.isArray(j.body) && j.body.length && j.body.every(r => /BA[SŞ]ARILI/i.test(String(r.result || "")))) {
+          for (const [a, x] of Object.entries(kt.gg || {})) if (x.key && keys.includes(String(x.key)) && !x.bitti) { x.bitti = Date.now(); ggSonuc[a] = { ok: true, m: "Katip'te elle güncellendi", t: Date.now() }; }
+          ggSec = ggSec.filter(a => !(kt.gg[a] && kt.gg[a].bitti)); yaz(A_KT, kt); }
+        if (acikIs === "gunc") ggCiz(); return;
+      }
+      if (!/hizmet-sozlesmesi/.test(yol)) return;
+      let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) { return; }
+      const l = satirDizisi(j); if (!l || !l.length) return;
+      ggListe.push({ yol, t: Date.now(), l: l.slice(0, 2000) }); while (ggListe.length > 60) ggListe.shift();
+      if (ggEsle() && acikIs === "gunc") ggCiz();
+    };
+    function beIstek(yol, govde) {
+      const h = Object.assign({}, SZK.beH || {});
+      for (const k of Object.keys(h)) if (/^content-(type|length)$/i.test(k)) delete h[k];
+      h["Content-Type"] = "application/json";
+      return new Promise((ok, no) => {
+        const x = new XMLHttpRequest(); SZK.xo.call(x, "POST", (SZK.beKok || location.origin) + yol, true); x.withCredentials = true; x.timeout = 60000;
+        for (const [k, v] of Object.entries(h)) try { SZK.xh.call(x, k, v); } catch (e) {}
+        x.onload = () => { let j = null; try { j = JSON.parse(x.responseText); } catch (e) {} ok({ durum: x.status, j }); };
+        x.onerror = () => no(new Error("bağlantı hatası")); x.ontimeout = () => no(new Error("60 saniyede yanıt gelmedi"));
+        SZK.xs.call(x, JSON.stringify({ body: govde }));
+      });
+    }
+    const ggMesajlar = j => [].concat((j && j.messages) || [], (j && j.warnings) || []).map(m => typeof m === "string" ? m : (m && (m.message || m.text || m.description)) || JSON.stringify(m)).filter(Boolean);
+    async function ggGonder(sira) {
+      if (ggCalisiyor) return;
+      if (!SZK.beGoruldu) return ggDurum("Katip oturumu henüz görülmedi: Katip'te bir sekmeye geçin ya da 5. satırla Katip'i okuyun, sonra tekrar basın.", true);
+      ggCalisiyor = true; ggDur = false; ggKalan = []; let yapildi = 0; ggCiz();
+      try {
+        for (let i = 0; i < sira.length; i++) {
+          if (ggDur) { ggKalan = sira.slice(i); break; }
+          const a = sira[i], x = kt.gg[a]; if (!x || !x.key) continue;
+          ggDurum(`Gönderiliyor: ${i + 1}/${sira.length} · ${x.firma || x.sicil} · ${ROL_KISA[x.rol] || "?"}`);
+          let s;
+          try {
+            const y = await beIstek(GG_YOL, { sortOrder: "DESC", pageIndex: 0, pageSize: 100, filters: [{ fieldName: "keys", value: [String(x.key)] }], sortColumn: "rowId" });
+            const j = y.j, l = j && Array.isArray(j.body) ? j.body : [];
+            const basari = y.durum < 400 && j && j.responseStatus === "SUCCESS" && l.length && l.every(r => /BA[SŞ]ARILI/i.test(String(r.result || "")));
+            const msj = ggMesajlar(j).concat(l.filter(r => !/BA[SŞ]ARILI/i.test(String(r.result || ""))).map(r => String(r.result || "")).filter(Boolean));
+            if (basari) { const r = l[0]; s = { ok: true, m: `Yapıldı (Katip: ${r.result}${r.ad || r.soyad ? `, ${[r.ad, r.soyad].filter(Boolean).join(" ")}` : ""})${msj.length ? " · " + msj.join(" · ") : ""}` }; x.bitti = Date.now(); yapildi++; }
+            else s = { ok: false, m: `Hata${y.durum >= 400 ? ` (Katip yanıtı ${y.durum})` : ""}: ${msj.join(" · ") || "Katip başarılı demedi"}` };
+          } catch (e) { s = { ok: false, m: "Hata: " + e.message }; }
+          ggSonuc[a] = Object.assign(s, { t: Date.now() }); yaz(A_KT, kt);
+          if (!s.ok) { ggKalan = sira.slice(i + 1); break; }
+          if (i + 1 < sira.length) await new Promise(r => setTimeout(r, 1500));
+        }
+      } finally { ggCalisiyor = false; }
+      ggSec = ggSec.filter(a => !(kt.gg[a] && kt.gg[a].bitti));
+      const hata = sira.find(a => ggSonuc[a] && !ggSonuc[a].ok && Date.now() - ggSonuc[a].t < 60000);
+      ggDurum(hata ? `${yapildi} güncelleme yapıldı, bir satırda hata çıktı ve durdum.${ggKalan.length ? ` ${ggKalan.length} satır gönderilmedi: hatayı okuyun, sonra "Kalanlara devam et" ya da "Vazgeç"e basın.` : " Hatayı satırın altında okuyabilirsiniz."}`
+        : ggKalan.length ? `Durduruldu: ${yapildi} güncelleme yapıldı, ${ggKalan.length} satır gönderilmedi.` : `Bitti: ${yapildi} güncelleme yapıldı.`, !!hata);
+      ggCiz();
+    }
+    function ggCiz() {
+      const el = $("gunc"); if (!el) return;
+      const tum = Object.entries(kt.gg || {}).map(([a, x]) => Object.assign({ a }, x)).sort((p, q) => (p.firma || "~").localeCompare(q.firma || "~", "tr") || (p.rol || "").localeCompare(q.rol || ""));
+      const acik = tum.filter(x => !x.bitti), secili = new Set(ggSec.filter(a => kt.gg[a] && !kt.gg[a].bitti && kt.gg[a].key));
+      ozet("gunc", acik.length ? `· ${acik.length} sözleşme` : "");
+      if (acikIs !== "gunc") return;
+      const satir = x => `${esc(x.firma || "Ünvan okunmadı")} · ${esc(x.sicil)} · ${ROL_KISA[x.rol] || "?"} · ${esc(x.kisi)} · şimdiki süre ${x.sure} dk`;
+      const sonucS = x => { const s = ggSonuc[x.a]; return s ? `<div class="${s.ok ? "ok" : "uy"}" style="margin-left:22px">${esc(s.m)}</div>` : ""; };
+      const plan = acik.filter(x => secili.has(x.a));
+      el.innerHTML = `<div class="not">Katip'teki "asgari süreye güncelle" tuşunun yaptığını satır satır yapar: yeni süreyi Katip kendisi hesaplar. Panel, siz aşağıda "Güncellemeleri gerçekleştir"e basmadan Katip'e hiçbir şey göndermez; her satırın sonucunu yazar, hata olursa durur.</div>
+        ${ggKural ? "" : `<div class="fk"><div class="f uy">İlk seferde bir kez gösterin</div><div class="not">Panel açıkken Katip'te Güncellenmesi Gereken sekmesinde bir satırı işaretleyip üstteki asgari süreye güncelle tuşuna kendiniz basın. Panel Katip'in kullandığı satır anahtarını görüp öğrenir; o satır sizin basmanızla güncellenmiş olur.</div></div>`}
+        <div class="not" data-k="ggmesaj"></div>
+        ${!tum.length ? `<div class="not">Güncellenmesi Gereken satırı okunmadı. Panel açıkken menüdeki 5. satırla (Katip'i oku) okutun.</div>` : `
+        <button class="d" data-k="ggtumu">Tümünü seç</button><button class="d" data-k="ggtemiz">Seçimi temizle</button><button class="d kir" data-k="ggsil">Listeyi temizle</button>
+        ${acik.map(x => `<label class="r"><input type="checkbox" data-ggsec="${esc(x.a)}" ${secili.has(x.a) ? "checked" : ""} ${x.key ? "" : "disabled"}> ${satir(x)}${x.key ? "" : ` <span class="uy">(${ggKural ? "Katip listesinde eşlenemedi: sekmeyi panel açıkken yeniden okutun" : "anahtar henüz öğrenilmedi"})</span>`}</label>${sonucS(x)}`).join("")}
+        ${tum.filter(x => x.bitti).map(x => `<div class="r ok">✔ ${satir(x)}</div>${sonucS(x)}`).join("")}`}
+        ${plan.length ? `<div class="szk"><div class="f">Gönderilecek güncellemeler (${plan.length})</div>
+          ${plan.map((x, i) => `<div class="r">${i + 1}. ${satir(x)} → asgari süre (Katip hesaplar)</div>`).join("")}
+          <button class="d ana" data-k="gggonder" ${ggCalisiyor ? "disabled" : ""}>Güncellemeleri gerçekleştir (${plan.length})</button><button class="d kir" data-k="ggdur" ${ggCalisiyor ? "" : 'style="display:none"'}>Durdur</button></div>` : ""}
+        ${ggKalan.length && !ggCalisiyor ? `<div class="fk"><button class="d ana" data-k="ggdevam">Kalanlara devam et (${ggKalan.length})</button><button class="d" data-k="ggvazgec">Vazgeç</button></div>` : ""}`;
+      if (ggMesaj[0]) ggDurum(ggMesaj[0], ggMesaj[1]);
+      const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
+      on("ggtumu", () => { ggSec = acik.filter(x => x.key).map(x => x.a); ggCiz(); });
+      on("ggtemiz", () => { ggSec = []; ggCiz(); });
+      on("ggsil", () => { kt.gg = {}; yaz(A_KT, kt); ggSec = []; ggKalan = []; ggDurum("Liste temizlendi. Güncellenmesi Gereken sekmesini yeniden okutun."); ggCiz(); });
+      on("gggonder", () => ggGonder(plan.map(x => x.a)));
+      on("ggdur", () => { ggDur = true; ggDurum("Durduruluyor: gönderilmekte olan satırdan sonra durur."); });
+      on("ggdevam", () => { const k = ggKalan.filter(a => kt.gg[a] && !kt.gg[a].bitti); ggKalan = []; ggGonder(k); });
+      on("ggvazgec", () => { ggKalan = []; ggDurum("Kalan satırlar gönderilmedi."); ggCiz(); });
+      el.querySelectorAll("[data-ggsec]").forEach(c => c.onchange = () => { const a = c.getAttribute("data-ggsec"); ggSec = ggSec.filter(y => y !== a); if (c.checked) ggSec.push(a); ggCiz(); });
+    }
     function sozCiz() {
       const el = $("soz"); if (!el) return;
       const tum = sozFirmalar(), var_ = new Set(tum.flatMap(f => f.l.map(x => x.a)));
@@ -3120,7 +3282,7 @@
     { const g = gezOku(); if (g) { git("oku"); ktDurum("Katip sayfayı yeniledi; okuma kaldığı yerden sürüyor…"); setTimeout(() => tumSayfalar(ktDurum, g), 1500); }
       else if (kAyar.is && IS_AD[kAyar.is]) git(kAyar.is); }
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
-      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
+      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; SZK.beOgren = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
