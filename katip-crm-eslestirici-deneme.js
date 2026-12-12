@@ -2591,6 +2591,34 @@
     const eksikSekmeler = l => l.filter(k => !(kt.tam && kt.tam[k] && kt.tam[k].gun === ktGun())).map(k => sekmeAdi[k]);
     let ayOnay = 0, psOnay = 0;
     const ktDurum = (m, uy) => { ktSon = [m, uy]; const d = $("ktdurum"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
+    // ---------- Personel sözleşmelerini Katip'in kendi listesinden okuma (İlker, 12 Aralık 07:32) ----------
+    // Sayfa sayfa gezmek yerine Katip'in liste isteği (personel-sozlesmesi-surec/ongoing, 100'er satır) doğrudan çağrılır; yalnız okur.
+    // Satırlar tablo okumasıyla aynı yoldan (pkPersonelSozlesmeleri) geçer, kalan süre hesabı değişmez. T.C. yalnız bellekte (çoklu atama için).
+    const PS_YOL = "/be/bsn-inter-instance/personel-sozlesmesi-surec/ongoing";
+    async function beListe(yol, sirala) {
+      const l = []; let toplam = null;
+      for (let s = 0; s < 60; s++) {
+        const y = await beIstek(yol, { sortOrder: "DESC", pageIndex: s, pageSize: 100, filters: [], sortColumn: sirala });
+        if (y.durum >= 400 || !y.j || (y.j.responseStatus && y.j.responseStatus !== "SUCCESS")) throw new Error(`Katip listeyi vermedi (${y.durum}${y.j ? ": " + ggMesajlar(y.j).join(" · ") : ""})`);
+        const r = satirDizisi(y.j) || []; l.push(...r);
+        const b = y.j.body || {}; if (toplam == null) toplam = [b.total, b.totalCount, b.totalElements, b.recordsTotal].find(v => typeof v === "number");
+        if (r.length < 100 || (toplam != null && l.length >= toplam)) break;
+      }
+      return l;
+    }
+    async function psApiOku(durum) {
+      if (!SZK.beGoruldu) return durum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra tekrar basın.", true);
+      durum("Katip'ten personel sözleşmeleri okunuyor…");
+      try {
+        const l = await beListe(PS_YOL, "sozlesmeId"), al = (r, re) => { const k = Object.keys(r).find(k => re.test(k)); return k == null || r[k] == null ? "" : String(r[k]); };
+        const B = ["Sözleşme ID", "Sözleşme Yapılan Kişi Ad Soyad", "Sözleşme Yapılan Kişi TC Kimlik No", "Sertifika Tipi", "Sertifika No", "Sertifika Vize Geçerlilik Tarihi", "Sözleşme Tipi", "Çalışma Süresi", "Sözleşme Statüsü", "Sözleşme Onay Durumu", "Sözleşme Başlangıç Tarihi"];
+        const R = l.map(r => [al(r, /^sozlesmeId$/), al(r, /AdSoyad$/i), al(r, /Tckn$/i), al(r, /SertifikaTipi$/i), al(r, /SertifikaNo$/i), al(r, /VizeGecerlilik/i), al(r, /^sozlesmeTipi$/), al(r, /^calismaSuresi$/), al(r, /^sozlesmeStatu$/), al(r, /OnayDurumu$/i), al(r, /BaslangicTarihi$/i)]);
+        tcTopla(B, R); const x = pkPersonelSozlesmeleri(B, R) || [], simdi = Date.now();
+        for (const p of x) kt.ps[p.id || [norm(p.kisi), p.sertNo, p.sure, p.bas].join("|")] = tcsiz(p);
+        kt.t.ps = simdi; kt.tam = kt.tam || {}; kt.tam["personel|personel"] = { gun: ktGun(), t: simdi, sayfa: Math.ceil(l.length / 100) || 1, satir: l.length, toplam: l.length }; yaz(A_KT, kt);
+        durum(`Katip'ten ${l.length} personel sözleşmesi okundu (${x.filter(p => p.durum === "devam").length} devam eden).`); ktCiz();
+      } catch (e) { durum(e.message, true); }
+    }
     function ktCiz() {
       const el = $("kt"); if (!el) return;
       const ps = Object.values(kt.ps), hs = Object.values(kt.hs), sic = Object.values(ktG.s).filter(x => x.c.some(e => e[0] === ktGun())).length;
@@ -2611,7 +2639,7 @@
         hzNot: `<div class="not">İSG Hizmet Sözleşmeleri sayfasında "Tüm sayfaları oku"ya basın: panel Devam Eden, Onay Bekleyen ve Güncellenmesi Gereken sekmelerini sırayla kendisi açar, her birinde açık sayfadan sonraki numaraya basarak son sayfaya kadar okur. Tüm Sözleşmeler okunmaz. Panel bunlar dışında hiçbir tuşa basmaz; aynı satırı iki kez saymaz.</div>`
       };
       el.innerHTML = ktMod === "pers" ? `<div class="not">Önce İSG Personel Sözleşme Süreci sayfasında "Tüm sayfaları oku"ya basın; hizmet sözleşmeleri de okunduysa devam eden ve onayda bekleyen süreler düşülür. T.C. kimlik no raporda yalnız maskeli görünür (123******90).</div>`
-          + L.ps + L.pss + L.hs + L.dv + L.bk + L.gez + `<button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>` + L.dr
+          + L.ps + L.pss + L.hs + L.dv + L.bk + `<button class="d" data-k="ktpsapi" title="Katip'in personel listesini sayfa gezmeden doğrudan okur; Katip'te hiçbir şey değişmez">Personel sözleşmelerini Katip'ten oku</button>` + L.gez + `<button class="d" data-k="ktpers">Personel kalan süre raporunu indir</button>` + L.dr
         : ktMod === "ay" ? L.hzNot + L.cal + L.dv + L.bk + L.gg + L.gez + `<div class="r"><input type="month" data-k="ktay" value="${ay}"> <button class="d" data-k="ktayb">Aylık çalışan sayısını indir</button></div>` + L.dr
         : ktMod === "ayar" ? `<div class="not">Bölge ve CRM görev saati ayarları CRM'deki panelde, aynı menüde.</div>
           <div class="r">Sayfa geçme: panel açık sayfadan sonraki numaraya kendisi basar. Bulamazsa "Sonraki sayfayı öğret"e basıp Katip'te açık sayfadan sonraki numaraya bir kez kendiniz basın.</div>
@@ -2649,6 +2677,7 @@
         } catch (e) { durum(e.message, true); }
       });
       on("ktgez", () => tumSayfalar(durum));
+      on("ktpsapi", () => psApiOku(durum));
       on("ktdur", () => { gezDur = true; });
       on("ktogret", () => sonrakiOgret(durum));
       on("ktogsil", () => { yaz(A_KSONRAKI, null); durum("Öğretilen sayfalama kaydı silindi. Panel açık sayfadan sonraki numarayı kendisi bulur."); });
@@ -3353,13 +3382,20 @@
         : atKalan.length ? `Durduruldu: ${yapildi} atama yapıldı, ${atKalan.length} atama gönderilmedi.` : `Bitti: ${yapildi} atama yapıldı.`, hata);
       planCiz();
     }
+    // Kişinin atanabilecek kalan süresi (İlker, 07:33): personel sözleşmesi süresi eksi atanmış hizmet sözleşmeleri toplamı (pkBirlestir).
+    // Plandaki önceki satırlarda aynı kişiye ayrılan süre de düşülür; atanacak süre kalandan fazlaysa satır uyarı gösterir (gönderimi engellemez).
+    function atKalanlar() { let K = []; try { K = ktKisiler().kisiler; } catch (e) {} const harca = new Map(), m = new Map();
+      for (const x of plan) { const p = K.find(k => (!k.rol || k.rol === x.rol) && ayniKisi(k.ad, x.kisi)); if (!p || p.kalan == null) continue;
+        const ad = p.ad + "|" + p.rol, once = harca.get(ad) || 0, dk = x.katipDk != null ? x.katipDk : x.dk || 0;
+        m.set(x, { kalan: p.kalan - once, asim: !x.yapildi && dk > p.kalan - once }); if (!x.yapildi) harca.set(ad, once + dk); }
+      return m; }
     function atOnayKutu() {
-      const hz = plan.map(x => Object.assign({ h: atHazir(x) }, { x })), n = hz.filter(z => z.h.ok).length;
+      const hz = plan.map(x => Object.assign({ h: atHazir(x) }, { x })), n = hz.filter(z => z.h.ok).length, KL = atKalanlar();
       const kal = ["", "-kamu"].map(e => (e ? "kamu işyeri (DETSİS): " : "özel işyeri (SGK sicil): ") + AT_ACIK.map(r => `${ROL_KISA[r]} ${atKalip[r + e] ? "öğrenildi (" + ktSaat(atKalip[r + e].t) + ")" : "öğrenilmedi"}`).join(", ")).join(" · ");
       const dur = x => x.sonuc ? `<span class="${x.sonuc.ok ? "ok" : "uy"}">${esc(x.sonuc.m)}</span>` : "";
       return `<div class="fk"><div class="f">Katip'e gidecek atamalar (${n} / ${plan.length})</div>
-        <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Tür</th><th>Görev</th><th>Ad soyad</th><th>T.C.</th><th>dk</th><th>Durum</th></tr>
-        ${hz.map(({ x, h }) => `<tr><td>${esc(x.firma)}</td><td class="n">${esc(x.sicil)}</td><td>${{ ozel: "Özel (SGK sicil)", kamu: "Kamu (DETSİS)" }[atTur(x.sicil)] || "?"}</td><td>${ROL_KISA[x.rol]}</td><td>${esc(x.kisi)}</td><td class="n">${esc(tcMaske(atTcBul(x.kisi)) || "?")}</td><td>${x.katipDk != null ? x.katipDk : x.dk == null ? "?" : x.dk}</td><td>${x.yapildi ? dur(x) : h.ok ? (x.sonuc ? dur(x) : "Hazır") : `<span class="uy">${esc(h.neden)}</span>`}${atMevcut(x).length && !x.yapildi ? `<div class="uy">Bu işyerinde zaten kayıtlı ${ROL_KISA[x.rol]} ataması var: ${atMevcut(x).map(m => `${esc(m.kisi)} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ")}</div><label><input type="checkbox" data-atmev="${esc(x.sicil + "|" + x.rol)}" ${x.mevcutOnay ? "checked" : ""} ${atCalisiyor ? "disabled" : ""}> Yine de gönder</label>` : ""}</td></tr>`).join("")}</table>
+        <table class="ot"><tr><th>Firma</th><th>Sicil</th><th>Tür</th><th>Görev</th><th>Ad soyad</th><th>T.C.</th><th>dk</th><th>Kişinin kalanı</th><th>Durum</th></tr>
+        ${hz.map(({ x, h }) => `<tr><td>${esc(x.firma)}</td><td class="n">${esc(x.sicil)}</td><td>${{ ozel: "Özel (SGK sicil)", kamu: "Kamu (DETSİS)" }[atTur(x.sicil)] || "?"}</td><td>${ROL_KISA[x.rol]}</td><td>${esc(x.kisi)}</td><td class="n">${esc(tcMaske(atTcBul(x.kisi)) || "?")}</td><td>${x.katipDk != null ? x.katipDk : x.dk == null ? "?" : x.dk}</td><td>${KL.has(x) ? `${KL.get(x).kalan} dk${KL.get(x).asim ? '<div class="uy">Atanacak süre kişinin kalanından fazla</div>' : ""}` : '<span class="n">okunmadı</span>'}</td><td>${x.yapildi ? dur(x) : h.ok ? (x.sonuc ? dur(x) : "Hazır") : `<span class="uy">${esc(h.neden)}</span>`}${atMevcut(x).length && !x.yapildi ? `<div class="uy">Bu işyerinde zaten kayıtlı ${ROL_KISA[x.rol]} ataması var: ${atMevcut(x).map(m => `${esc(m.kisi)} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ")}</div><label><input type="checkbox" data-atmev="${esc(x.sicil + "|" + x.rol)}" ${x.mevcutOnay ? "checked" : ""} ${atCalisiyor ? "disabled" : ""}> Yine de gönder</label>` : ""}</td></tr>`).join("")}</table>
         <div class="not">Panel her atamada süreyi Katip'in gösterdiği "gerekli asgari kısmi süre"den alır ve kısmi süreli yapar. Önce sicil ve T.C. Katip'te "Bul" ile doğrulanır; isim tutmazsa başvuru açılmaz. Katip tam süreli isterse o atama yapılmaz.</div>
         <div class="not">Öğrenilen adımlar: ${kal}. Bir görevin adımları öğrenilmediyse panel açıkken Katip'te o görev için bir atamayı elle baştan sona yapın (Sözleşme Bilgileri sayfasında İleri'ye basana kadar). Panel adımları kaydeder, T.C. kaydedilmez.</div>
         <div class="not" data-k="atmesaj"></div>
