@@ -1931,7 +1931,11 @@
     l.sort((a, b) => a.sicil.localeCompare(b.sicil) || a.rol.localeCompare(b.rol));
     return l;
   }
-  const cekMetni = (l, tarih, coklu, atama) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l, coklu: coklu || [], atama: atama || [] });
+  const cekMetni = (l, tarih, coklu, atama, aktif) => CEK_ISARET + "\n" + JSON.stringify({ tarih, liste: l, coklu: coklu || [], atama: atama || [], aktif: aktif || [] });
+  // Çoklu atamada "Bu sicil CRM'de aktif olarak var" uyarısı için (İlker, 12 Aralık 08:56): okunan CRM projeleri aktif projelerdir;
+  // ayrıca proje türü ya da adı iptal / askı diyen proje alınmaz. Yalnız sicil, proje no ve müşteri adı taşınır.
+  const aktifListesi = crm => (crm || []).filter(c => c && c.sicil && !/(iptal|aski|askida|pasif)/.test(norm([c.projeTuru, c.proje, c.atamaTuru].join(" "))))
+    .map(c => ({ sicil: String(c.sicil), projeNo: c.projeNo || "", musteri: c.musteri || c.proje || "" }));
   function cekOku(metin) {
     const t = String(metin || "").trim();
     const j = t.indexOf(CEK_ISARET); if (j < 0) throw new Error("Bu metin eşleştiricinin aşağı çekme listesi değil. CRM'deki panelde \"Katip için listeyi kopyala\"ya basıp buraya yapıştırın");
@@ -1939,6 +1943,7 @@
     if (!v || !Array.isArray(v.liste)) throw new Error("Liste okunamadı");
     if (!Array.isArray(v.coklu)) v.coklu = [];
     if (!Array.isArray(v.atama)) v.atama = [];
+    if (!Array.isArray(v.aktif)) v.aktif = null; // eski kopyada yok: CRM kontrolü yapılamaz
     return v;
   }
   // Katip tablosunda satır seçimi için: satır metninde sicil (ayraçsız) ve rol geçiyor mu. Sertifika tipinden rol okunur.
@@ -1953,7 +1958,7 @@
 
   const CEKIRDEK = { SURUM, MEVZUAT, haftalikSablon, asgariGorev, dspGerekliMi, norm, sicilOku, sayi, tehlikeKodu, rolKodu, ayniKisi, baslikSatiri, kolonEsle, KATIP_ALANLAR, PERSONEL_ALANLAR,
     katipKayitlari, crmKaydi, gerekliRoller, eslestir, sicilOnerisi, gecmisGuncelle, sifirTarihi, raporHazirla, aylikSayfa, personelRaporu, VARSAYILAN_KURALLAR,
-    durumSinifi, cekListesi, cokluListesi, cekMetni, cekOku, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi, pkKisiler, pkSozlesmeler, pkPersonelSozlesmeleri, pkBirlestir, pkExcelYaz, pkDurum, pkAnahtar, ktTabloTuru, ktCalisanlar, calisanGecmis };
+    durumSinifi, cekListesi, cokluListesi, cekMetni, cekOku, aktifListesi, satirSicilVar, satirRolu, hizmetSozlesmeOku, hizmetKayitlari, otoOnayOku, sertifikaRol, sicilKok, araciNo, grupRaporu, sadelestir, SAYFA_REHBER, sayfaAdlariOku, renkGostergesi, katipEkSayfalar, bolgeDurumu, bolgeAyir, bolgeDagilimi, pkKisiler, pkSozlesmeler, pkPersonelSozlesmeleri, pkBirlestir, pkExcelYaz, pkDurum, pkAnahtar, ktTabloTuru, ktCalisanlar, calisanGecmis };
   if (typeof window === "undefined") { if (typeof module !== "undefined") module.exports = CEKIRDEK; return; }
 
   // =====================================================================
@@ -2854,11 +2859,65 @@
       isgBek: "background:#FBD9D9;color:#9B1C1C;border-radius:6px;padding:0 4px", bek: "background:#FFF3D6;border-radius:6px;padding:0 4px" };
     const planKaydet = () => { yaz(A_PLAN, plan); yaz(A_PLANF, planF); };
     const sicilleriAyikla = t => String(t || "").split(/[\n\r,;\t]+/).map(x => x.replace(/\D/g, "")).filter(Boolean);
+    // Katip'te firma bulma (İlker, 12 Aralık 08:56): çoklu atamaya eklenen her sicil, Katip'in yeni atama ekranındaki işyeri "Bul" sorgusuyla
+    // (participant/hasRole) aranır; yanıttaki ünvan, çalışan sayısı, tehlike sınıfı karta yazılır, gereken süre bunlardan hesaplanır.
+    // Panel sorguyu, İlker panel açıkken Katip'te bir kez işyeri "Bul"a bastığında öğrenir. Başvuru açılmaz, Katip'e başka bir şey gitmez.
+    const A_BULKALIP = "katipCrm_v1_isyeriBul", A_FBUL = "katipCrm_v1_firmaBulunan";
+    let bulKalip = oku(A_BULKALIP) || {}, fBul = oku(A_FBUL) || {}, bulCalisiyor = false, bulHata = {};
+    function bulOgren(yol, rq, rs) {
+      const no = rq && rq.body && String(rq.body.rowId || ""); if (!atTur(no) || !rs || rs.responseStatus !== "SUCCESS") return;
+      const govde = JSON.parse(JSON.stringify(rq.body), (k, v) => v === no || (typeof v === "number" && String(v) === no) ? "§SC§" : v);
+      let tcVar = false; atGez(govde, (y, v) => { if (v != null && typeof v !== "object" && tcDogru(String(v))) tcVar = true; }); if (tcVar) return; // T.C. içeren sorgu öğrenilmez
+      bulKalip[atTur(no)] = { yol: String(yol).replace(/^https?:\/\/[^/]+/, ""), govde, t: Date.now() }; yaz(A_BULKALIP, bulKalip);
+      fBul[no] = Object.assign(bulOzet(rs.body || {}), { t: Date.now() }); yaz(A_FBUL, fBul);
+      if (acikIs === "plan") planCiz();
+    }
+    function bulOzet(b) {
+      const o = { a: typeof b.title === "string" ? b.title.trim() : "", cal: null, teh: "", nace: "" };
+      const al = (ad, v) => { const n = norm(String(ad || "")); if (v == null || typeof v === "object" || v === "") return;
+        if (o.cal == null && /calisan/.test(n)) { const x = parseInt(String(v).replace(/\D/g, ""), 10); if (!isNaN(x)) o.cal = x; }
+        else if (!o.teh && /tehlike/.test(n)) o.teh = tehlikeKodu(String(v)) || "";
+        else if (!o.nace && /nace/.test(n)) o.nace = String(v).trim();
+        else if (!o.a && /(unvan|isyeri ad|firma ad)/.test(n) && typeof v === "string") o.a = v.trim(); };
+      (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
+        const ak = Object.keys(x).find(k => /(charname|label|name)$/i.test(k)), dk = Object.keys(x).find(k => /(charvalue|value)$/i.test(k));
+        if (ak && dk && typeof x[ak] === "string") al(x[ak], x[dk]);
+        for (const [k, v] of Object.entries(x)) { if (v && typeof v === "object") g(v); else al(k, v); } })(b);
+      return o;
+    }
+    async function firmaBulKatip(sicil) {
+      const k = bulKalip[atTur(sicil)]; if (!k) return { hata: "ogrenmedi" };
+      const govde = JSON.parse(JSON.stringify(k.govde), (kk, v) => v === "§SC§" ? sicil : v);
+      const y = await beIstek(k.yol, govde), b = (y.j && y.j.body) || {};
+      if (y.durum === 401 || y.durum === 403) return { hata: "Katip izin vermedi (oturum bilgisi yenilenmeli)" };
+      if (!y.j || y.durum >= 400 || y.j.responseStatus !== "SUCCESS" || b.valid === false) return { hata: `Katip bu numarayla işyeri bulamadı${y.j && atMesajlar(y.j).length ? ": " + atMesajlar(y.j).join(" · ") : ""}` };
+      fBul[sicil] = Object.assign(bulOzet(b), { t: Date.now() }); yaz(A_FBUL, fBul); return { ok: true };
+    }
+    async function firmalariBul(l) {
+      if (bulCalisiyor) return;
+      const is = l.filter(s => atTur(s) && !fBul[s]);
+      if (!is.length) return;
+      if (!SZK.beGoruldu) return planDurum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra kartlardaki \"Katip'te bul\"a basın.", true);
+      if (!is.some(s => bulKalip[atTur(s)])) return planDurum(`Panel Katip'te firma bulmayı henüz öğrenmedi. Panel açıkken Katip'te yeni atama ekranında bir ${is.some(s => atTur(s) === "kamu") && !is.some(s => atTur(s) === "ozel") ? "DETSİS" : "sicil"} numarası yazıp işyeri "Bul"a bir kez basın; sonra kartlardaki "Katip'te bul"a basın.`, true);
+      bulCalisiyor = true; let ok = 0; const hata = [];
+      try {
+        for (let i = 0; i < is.length; i++) {
+          planDurum(`Katip'te aranıyor ${i + 1} / ${is.length}: ${is[i]}`);
+          let m = "";
+          try { const r = await firmaBulKatip(is[i]); if (r.ok) ok++; else m = r.hata === "ogrenmedi" ? (atTur(is[i]) === "kamu" ? "Kamu işyeri (DETSİS) araması henüz öğrenilmedi: panel açıkken Katip'te bir DETSİS numarasıyla işyeri \"Bul\"a bir kez basın." : "Özel işyeri araması henüz öğrenilmedi.") : r.hata; }
+          catch (e) { m = (e && e.message) || String(e); }
+          if (m) { bulHata[is[i]] = m; hata.push(`${is[i]}: ${m}`); } else delete bulHata[is[i]];
+          await new Promise(r => setTimeout(r, 700));
+        }
+        planDurum(`Katip'te ${ok} firma bulundu.${hata.length ? ` Bulunamayan ${hata.length}: ${hata.join("; ")}.` : ""}`, !!hata.length);
+      } finally { bulCalisiyor = false; planCiz(); }
+    }
+    const crmAktif = sicil => veri && Array.isArray(veri.aktif) ? veri.aktif.filter(x => x.sicil === sicil) : null;
     function firmaBilgi(sicil) {
       const at = veri && Array.isArray(veri.atama) ? veri.atama.find(x => x.sicil === sicil) : null;
-      const g = ktG.s[sicil], hs = Object.values(kt.hs).filter(x => x.sicil === sicil);
-      const calisan = g && g.c.length ? g.c[g.c.length - 1][1] : at && at.calisan != null ? at.calisan : null;
-      const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || "";
+      const g = ktG.s[sicil], hs = Object.values(kt.hs).filter(x => x.sicil === sicil), fb = fBul[sicil] || null;
+      const calisan = g && g.c.length ? g.c[g.c.length - 1][1] : at && at.calisan != null ? at.calisan : fb && fb.cal != null ? fb.cal : null;
+      const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || (fb && fb.teh) || "";
       const rol = {};
       for (const r of ["igu", "ih", "dsp"]) {
         const a = tehlike && calisan != null ? asgariGorev(r, tehlike, calisan) : null;
@@ -2867,7 +2926,7 @@
         rol[r] = { dk: a ? (a.gerekmez ? 0 : a.dk) : null, tam: a ? a.tam : 0, dspDurum, mevcut,
           crmBeklemez: !!at && !at.roller.includes(r), crmKisi: at && at.crmKisi ? at.crmKisi[r] || "" : "" };
       }
-      return { sicil, firma: (g && g.a) || (at && at.firma) || "", calisan, tehlike, rol, crm: at, okundu: !!(g || hs.length) };
+      return { sicil, firma: (g && g.a) || (at && at.firma) || (fb && fb.a) || "", calisan, tehlike, nace: (fb && fb.nace) || "", rol, crm: at, okundu: !!(g || hs.length || fb), katipBul: !!fb };
     }
     function adaylar(r, tehlike, kisiler) {
       return kisiler.filter(p => p.rol === r).map(p => {
@@ -2878,7 +2937,7 @@
       }).sort((a, b) => b.oner - a.oner);
     }
     const firmaMetni = f => [`Firma: ${f.firma || "ünvan okunmadı"}`, `Sicil no: ${f.sicil}`,
-      `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}`,
+      `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${f.nace}` : ""}`,
       ...["igu", "ih", "dsp"].map(r => { const x = f.rol[r];
         if (r === "dsp" && x.dspDurum === "gerekmez" && !x.mevcut.length) return "DSP: gerekli değil";
         return `${ROL_KISA[r]}: ${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"}${x.tam ? ` + ${x.tam} tam zamanlı` : ""} · ${x.mevcut.length ? "Atanan: " + x.mevcut.map(m => `${m.kisi} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ") : "atama yok"}`; })].join("\n");
@@ -2922,23 +2981,28 @@
         <textarea data-k="psicil" placeholder="Sicil numaraları (her satıra bir tane)"></textarea>
         <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
+        ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'de raporu alıp "Katip için listeyi kopyala"ya basın ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
         ${planKutu}
         <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
         ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
           ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : atTur(f.sicil) === "ozel" ? `<div class="not">Özel işyeri (SGK sicil no).</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
+          ${(() => { const c = crmAktif(f.sicil); return c && c.length ? `<div class="not uy">Bu sicil CRM'de aktif olarak var: ${c.map(x => esc([x.projeNo, x.musteri].filter(Boolean).join(" · ") || "proje")).join(", ")}.</div>` : ""; })()}
+          ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
+          ${atTur(f.sicil) && (!f.firma || f.calisan == null || !f.tehlike) ? `<button class="d" data-pbul="${esc(f.sicil)}" ${bulCalisiyor ? "disabled" : ""}>Katip'te bul</button>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
-          <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
+          <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${esc(f.nace)}` : ""}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
           <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
-          ${!f.okundu && !f.crm ? `<div class="not uy">Bu sicil okunan Katip sayfalarında ve CRM listesinde yok: çalışan sayısı ve tehlike sınıfı bilinmiyor. Menüdeki 5. satırla Katip'i okuyun ya da CRM listesini yükleyin.</div>` : ""}
+          ${!f.okundu && !f.crm ? `<div class="not uy">Bu sicil okunan Katip sayfalarında ve CRM listesinde yok: çalışan sayısı ve tehlike sınıfı bilinmiyor. "Katip'te bul"a basın ya da menüdeki 5. satırla Katip'i okuyun.</div>` : ""}
           ${["igu", "ih", "dsp"].map(r => rolKutu(f, r, ad)).join("")}</div>`).join("") || '<div class="not">Liste boş.</div>'}`;
       if (planMesaj[0]) planDurum(planMesaj[0], planMesaj[1]);
       izCiz();
       const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
       const ekleF = l => { let n = 0; for (const s of l) if (!planF.includes(s)) { planF.push(s); n++; } planKaydet(); return n; };
       on("psekle", () => { const l = sicilleriAyikla($("psicil").value); if (!l.length) return planDurum("Sicil numarası bulunamadı.", true);
-        const n = ekleF(l); planDurum(`${n} sicil eklendi${l.length - n ? `, ${l.length - n} tanesi zaten listedeydi` : ""}.`); planCiz(); });
+        const n = ekleF(l); planDurum(`${n} sicil eklendi${l.length - n ? `, ${l.length - n} tanesi zaten listedeydi` : ""}.`); planCiz();
+        firmalariBul(l.filter(s => { const f = firmaBilgi(s); return !f.firma || f.calisan == null || !f.tehlike; })); });
       on("pcrm", () => { const n = ekleF(veri.atama.map(x => x.sicil).filter(Boolean)); planDurum(`CRM'deki atanacaklardan ${n} firma eklendi.`); planCiz(); });
       on("plistesil", () => { planF = planF.filter(s => plan.some(x => x.sicil === s)); planKaydet(); planDurum(planF.length ? "Planda olmayan firmalar listeden çıkarıldı." : "Liste boşaltıldı."); planCiz(); });
       on("pgercek", () => { planOnay = true; planCiz(); });
@@ -2963,6 +3027,7 @@
       el.querySelectorAll("[data-pcik]").forEach(b => b.onclick = () => { const s = b.getAttribute("data-pcik");
         const p = plan.filter(x => x.sicil === s).length; planF = planF.filter(x => x !== s); plan = plan.filter(x => x.sicil !== s); planKaydet();
         planDurum(p ? `Firma listeden ve plandan (${p} atama) çıkarıldı.` : "Firma listeden çıkarıldı."); planCiz(); });
+      el.querySelectorAll("[data-pbul]").forEach(b => b.onclick = () => { const s = b.getAttribute("data-pbul"); delete fBul[s]; firmalariBul([s]); });
       el.querySelectorAll("[data-pkop]").forEach(b => b.onclick = async () => { const t = firmaMetni(firmaBilgi(b.getAttribute("data-pkop")));
         try { await navigator.clipboard.writeText(t); b.textContent = "Kopyalandı"; } catch (e) { b.textContent = "Kopyalanamadı"; planDurum(t); }
         setTimeout(() => { b.textContent = "Bilgileri kopyala"; }, 1500); });
@@ -3387,6 +3452,7 @@
       if (atCalisiyor) return true;
       let rq = null, rs = null; try { rq = JSON.parse(b); } catch (e) {} try { rs = JSON.parse(t); } catch (e) {}
       if (!rq || !rq.body || !rs) return true;
+      if (tur === "rol") try { bulOgren(yol, rq, rs); } catch (e) { /* */ }
       if (tur === "submit") { atKayitA = rq.body.operationType === "ADD" ? { adim: [], t: Date.now() } : null; }
       if (!atKayitA) return true;
       const A = atKayitA.adim;
@@ -4714,8 +4780,8 @@
           ...crmDegisim.yeni.map(r => ["Yeni eklenen", ...r]), ...crmDegisim.cikan.map(r => ["Çıkan / pasife düşen", ...r])] });
       }
       // Katip sayfasındaki panel için aşağı çekme listesi (T.C. yok). Pano ile taşınır.
-      cekL = cekListesi(sonuc); cokL = cokluListesi(sonuc); atL = sonuc.atama || [];
-      try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL, coklu: cokL, atama: atL })); } catch (e) { /* */ }
+      cekL = cekListesi(sonuc); cokL = cokluListesi(sonuc); atL = sonuc.atama || []; akL = aktifListesi(crm);
+      try { localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify({ tarih: bugun, liste: cekL, coklu: cokL, atama: atL, aktif: akL })); } catch (e) { /* */ }
       $("cekkopya").disabled = !cekL.length && !cokL.length && !atL.length;
       $("cekbilgi").textContent = cekL.length || cokL.length ? `${cekL.filter(x => x.cek).length} çekilecek, ${cekL.filter(x => !x.cek).length} onay izni yok, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma hazır.` : "Aşağı çekilecek sözleşme, çoklu atama ve atanacak firma yok.";
       const sade = sadelestir(sonuc);
@@ -4740,11 +4806,11 @@
   };
 
   const cekKayit = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v : null; } catch (e) { return null; } })();
-  let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [], atL = cekKayit && Array.isArray(cekKayit.atama) ? cekKayit.atama : [];
+  let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [], atL = cekKayit && Array.isArray(cekKayit.atama) ? cekKayit.atama : [], akL = cekKayit && Array.isArray(cekKayit.aktif) ? cekKayit.aktif : [];
   if ((cekL && cekL.length) || cokL.length || atL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma hazır.`; }
   $("cekkopya").onclick = async () => {
     if ((!cekL || !cekL.length) && !cokL.length && !atL.length) { durumYaz("Önce raporu alın."); return; }
-    const metin = cekMetni(cekL || [], bugun, cokL, atL);
+    const metin = cekMetni(cekL || [], bugun, cokL, atL, akL);
     try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
     catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
   };
