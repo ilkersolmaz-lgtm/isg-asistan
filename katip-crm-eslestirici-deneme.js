@@ -1935,7 +1935,9 @@
   // Çoklu atamada "Bu sicil CRM'de aktif olarak var" uyarısı için (İlker, 12 Aralık 08:56): okunan CRM projeleri aktif projelerdir;
   // ayrıca proje türü ya da adı iptal / askı diyen proje alınmaz. Yalnız sicil, proje no ve müşteri adı taşınır.
   const aktifListesi = crm => (crm || []).filter(c => c && c.sicil && !/(iptal|aski|askida|pasif)/.test(norm([c.projeTuru, c.proje, c.atamaTuru].join(" "))))
-    .map(c => ({ sicil: String(c.sicil), projeNo: c.projeNo || "", musteri: c.musteri || c.proje || "" }));
+    .map(c => ({ sicil: String(c.sicil), projeNo: c.projeNo || "", musteri: c.musteri || c.proje || "",
+      // CRM'deki atanan kişiler (İlker, 12 Aralık 10:19): Katip kartında "CRM'de uzman: X, hekim: Y" gösterilir. Yalnız ad soyad.
+      kisi: c.kisi ? { igu: c.kisi.igu || "", ih: c.kisi.ih || "", dsp: c.kisi.dsp || "" } : null }));
   function cekOku(metin) {
     const t = String(metin || "").trim();
     const j = t.indexOf(CEK_ISARET); if (j < 0) throw new Error("Bu metin eşleştiricinin aşağı çekme listesi değil. CRM'deki panelde \"Katip için listeyi kopyala\"ya basıp buraya yapıştırın");
@@ -2927,6 +2929,22 @@
       } finally { bulCalisiyor = false; planCiz(); }
     }
     const crmAktif = sicil => veri && Array.isArray(veri.aktif) ? veri.aktif.filter(x => x.sicil === sicil) : null;
+    // Her kartın altında CRM eşleşmesi (İlker, 12 Aralık 10:19): "CRM'de yok" ya da CRM'deki proje ve uzman/hekim/DSP adları;
+    // Katip'teki kayıtlı kişiden farklıysa ayrıca uyarı. CRM listesi yüklenmediyse yalnız not.
+    function crmSatiri(f) {
+      const c = crmAktif(f.sicil);
+      if (!c) return "";
+      if (!c.length) return `<div class="not uy">CRM'de yok: bu sicil CRM'deki aktif projelerde bulunmadı.</div>`;
+      return c.map(x => {
+        const k = x.kisi;
+        const ad = { igu: "uzman", ih: "hekim", dsp: "DSP" };
+        const kisiler = k ? ["igu", "ih", "dsp"].filter(r => r !== "dsp" || k.dsp).map(r => `${ad[r]}: ${k[r] ? esc(k[r]) : "yazmıyor"}`).join(", ") : "";
+        const fark = k ? ["igu", "ih", "dsp"].filter(r => k[r] && f.rol[r].mevcut.length && !f.rol[r].mevcut.some(m => ayniKisi(m.kisi, k[r])))
+          .map(r => `${ROL_KISA[r]}: CRM'de ${esc(k[r])}, Katip'te ${f.rol[r].mevcut.map(m => esc(m.kisi)).join(", ")}`) : [];
+        return `<div class="not ${fark.length ? "uy" : "ok"}">CRM'de aktif: ${esc([x.projeNo, x.musteri].filter(Boolean).join(" · ") || "proje")}${kisiler ? ` · CRM'de ${kisiler}` : ""}.</div>`
+          + (fark.length ? `<div class="not uy">⚠ CRM ile Katip farklı: ${fark.join("; ")}.</div>` : "");
+      }).join("");
+    }
     function firmaBilgi(sicil) {
       const at = veri && Array.isArray(veri.atama) ? veri.atama.find(x => x.sicil === sicil) : null;
       const g = ktG.s[sicil], hs = Object.values(kt.hs).filter(x => x.sicil === sicil), fb = fBul[sicil] || null;
@@ -3002,7 +3020,7 @@
         <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
         ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
           ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : atTur(f.sicil) === "ozel" ? `<div class="not">Özel işyeri (SGK sicil no).</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
-          ${(() => { const c = crmAktif(f.sicil); return c && c.length ? `<div class="not uy">Bu sicil CRM'de aktif olarak var: ${c.map(x => esc([x.projeNo, x.musteri].filter(Boolean).join(" · ") || "proje")).join(", ")}.</div>` : ""; })()}
+          ${crmSatiri(f)}
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
           ${atTur(f.sicil) && (!f.firma || f.calisan == null || !f.tehlike) ? `<button class="d" data-pbul="${esc(f.sicil)}" ${bulCalisiyor ? "disabled" : ""}>Katip'te bul</button>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
@@ -4920,7 +4938,10 @@
   // Önceki okumalar geri yüklenir: CRM listesi (localStorage), Katip ve personel Excel'leri (IndexedDB). Yeniden okuma yalnız kullanıcı isteyince.
   const geriYukle = async () => {
     const parca = [];
-    try { if (crmGeriYukle()) parca.push(`CRM ${crm.length} proje (${saatYaz(crmT)})`); } catch (e) { crm = null; }
+    try { if (crmGeriYukle()) { parca.push(`CRM ${crm.length} proje (${saatYaz(crmT)})`);
+      // Saklı okumadan da Katip'e gidecek aktif sicil listesi (kişilerle) yeniden kurulur; CRM yeniden okunmaz.
+      try { akL = aktifListesi(crm); const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"), k = v && v.tarih === bugun ? v : { tarih: bugun, liste: cekL || [], coklu: cokL, atama: atL };
+        k.aktif = akL; localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify(k)); $("cekkopya").disabled = false; $("cekbilgi").textContent = cekBilgiMetni(); } catch (e) { /* */ } } } catch (e) { crm = null; }
     try {
       const d = await dosyaOku(A_KATIPD);
       if (!katip && d && d.dosyalar && d.dosyalar.length) { katipIsle(d.dosyalar, true); katip.t = d.t; katipDurum(d.t); parca.push(`Katip Excel'i (${saatYaz(d.t)})`); }
