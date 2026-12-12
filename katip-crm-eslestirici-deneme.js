@@ -2904,7 +2904,18 @@
     // (Bul ve T.C. sonrası) görünür. Panel başvuru açmaz; İlker kendi atama akışında o sayfaya geldiğinde, Katip'in o sayfa için zaten
     // gönderdiği yanıttan çalışan sayısı, tehlike sınıfı ve kayıtlı uzman/hekim/DSP süresini okuyup karta yazar. Hiçbir tuşa basmaz, kaydetmez.
     // T.C. ve kişi adı saklanmaz. Süre 0'dan büyükse o görevde atama var, 0 ise yok.
-    let akSicil = null;
+    let akSicil = null, sayfaS = null, sayfaUrl = "", sonBakilan = null;
+    // Kart temizliği (İlker, 12 Aralık 11:18): başvuru sayfasına bakılan firmanın kartı, İlker o sayfadan çıkınca (adres değişince,
+    // yeni bir başvuru ya da başka bir sicille Bul görülünce) listeden kalkar. Planda ataması olan firma kalır. Son bakılan firmanın
+    // bilgileri "Son bakılan" kutusunda kopyalanabilir kalır (yalnız bellekte, kaydedilmez).
+    function sayfadanCik() {
+      const s = sayfaS; sayfaS = null; if (!s) return;
+      const f = firmaBilgi(s); sonBakilan = { sicil: s, firma: f.firma, metin: firmaMetni(f) };
+      if (planF.includes(s) && !plan.some(x => x.sicil === s)) { planF = planF.filter(x => x !== s); planKaydet();
+        planDurum(`${f.firma || "Firma"}: başvuru sayfasından çıkıldı, kart listeden kaldırıldı. Bilgileri "Son bakılan" kutusundan kopyalayabilirsiniz.`); }
+      if (acikIs === "plan") planCiz();
+    }
+    const sayfaGozcu = setInterval(() => { if (sayfaS && location.href !== sayfaUrl) sayfadanCik(); }, 1500);
     function sureOzet(b) {
       const ks = {}; const al = (ad, v) => { if (v == null || typeof v === "object" || v === "") return; const n = norm(String(ad || ""));
         if (!/(sure|dakika)/.test(n) || /sozlesme suresi|gecerlilik/.test(n)) return;
@@ -2921,7 +2932,8 @@
       return ks;
     }
     function akisOku(tur, rq, rs) {
-      if (tur === "rol") { const no = String(rq.body.rowId || ""); if (atTur(no)) akSicil = { s: no, t: Date.now() }; return; }
+      if (tur === "submit") { if (sayfaS) sayfadanCik(); return; }
+      if (tur === "rol") { const no = String(rq.body.rowId || ""); if (atTur(no)) { if (sayfaS && sayfaS !== no) sayfadanCik(); akSicil = { s: no, t: Date.now() }; } return; }
       if (tur !== "upd" || !akSicil || Date.now() - akSicil.t > 30 * 60000 || !rs || rs.responseStatus !== "SUCCESS") return;
       const b = rs.body || {}, o = bulOzet(b), ks = sureOzet(b);
       if (o.cal == null && !o.teh && !Object.keys(ks).length) return;
@@ -2929,6 +2941,7 @@
       if (o.cal != null) f.cal = o.cal; if (o.teh) f.teh = o.teh; if (o.nace && !f.nace) f.nace = o.nace;
       if (Object.keys(ks).length) { const e = f.ks || {}; f.ks = Object.assign({}, e, ks, { asg: Object.assign({}, e.asg, ks.asg), gen: Object.assign({}, e.gen, ks.gen) }); }
       f.sayfa = Date.now(); f.t = Date.now(); fBul[akSicil.s] = f; yaz(A_FBUL, fBul);
+      sayfaS = akSicil.s; sayfaUrl = location.href;
       if (acikIs === "plan") planCiz();
     }
     async function firmaBulKatip(sicil) {
@@ -3015,7 +3028,7 @@
       if (acikIs !== "plan") return;
       const kisiler = ktKisiler().kisiler, atN = veri && Array.isArray(veri.atama) ? veri.atama.length : 0;
       // Hızlı atama (İlker, 12 Aralık 07:38): CRM'de olup Katip'te ataması olmayan firmalar liste boşken kendiliğinden gelir.
-      if (atN && !planF.length && !plan.length) { planF = [...new Set(veri.atama.map(x => x.sicil).filter(Boolean))]; planKaydet(); }
+      if (atN && !planF.length && !plan.length && oku(A_PLANF) == null) { planF = [...new Set(veri.atama.map(x => x.sicil).filter(Boolean))]; planKaydet(); }
       const firmalar = planF.map(firmaBilgi);
       const gruplar = []; for (const x of plan) { let g = gruplar.find(y => y.sicil === x.sicil); if (!g) gruplar.push(g = { sicil: x.sicil, firma: x.firma, l: [] }); g.l.push(x); }
       const planKutu = !plan.length ? "" : `<div class="pl"><b>ATAMA PLANI</b>
@@ -3054,6 +3067,7 @@
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
         ${planKutu}
+        ${sonBakilan ? `<div class="fk"><div class="f">Son bakılan: ${esc(sonBakilan.firma || "ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(sonBakilan.sicil)}</div><button class="d" data-k="psonkop">Bilgileri kopyala</button></div>` : ""}
         <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
         ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
           ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : atTur(f.sicil) === "ozel" ? `<div class="not">Özel işyeri (SGK sicil no).</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
@@ -3075,6 +3089,7 @@
         const n = ekleF(l); planDurum(`${n} sicil eklendi${l.length - n ? `, ${l.length - n} tanesi zaten listedeydi` : ""}.`); planCiz();
         firmalariBul(l.filter(s => { const f = firmaBilgi(s); return !f.firma || f.calisan == null || !f.tehlike; })); });
       on("pcrm", () => { const n = ekleF(veri.atama.map(x => x.sicil).filter(Boolean)); planDurum(`CRM'deki atanacaklardan ${n} firma eklendi.`); planCiz(); });
+      on("psonkop", async () => { const b = $("psonkop"); try { await navigator.clipboard.writeText(sonBakilan.metin); if (b) b.textContent = "Kopyalandı"; } catch (e) { planDurum(sonBakilan.metin); } });
       on("plistesil", () => { planF = planF.filter(s => plan.some(x => x.sicil === s)); planKaydet(); planDurum(planF.length ? "Planda olmayan firmalar listeden çıkarıldı." : "Liste boşaltıldı."); planCiz(); });
       on("pgercek", () => { planOnay = true; planCiz(); });
       on("ponaykapat", () => { planOnay = false; planCiz(); });
@@ -3914,7 +3929,7 @@
     { const g = gezOku(); if (g) { git("oku"); ktDurum("Katip sayfayı yeniledi; okuma kaldığı yerden sürüyor…"); setTimeout(() => tumSayfalar(ktDurum, g), 1500); }
       else if (kAyar.is && IS_AD[kAyar.is]) git(kAyar.is); }
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
-      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; SZK.beOgren = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
+      kapat: () => { gezDur = true; clearInterval(sayfaGozcu); SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; SZK.beOgren = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (location.protocol !== "https:") { alert("Katip–CRM Eşleştirici yalnızca güvenli (https) sayfada çalışır."); return; }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
