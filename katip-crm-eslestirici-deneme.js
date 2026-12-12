@@ -2216,9 +2216,12 @@
       const ic = $("ic");
       ozet("ic", veri ? `${veri.liste.filter(x => x.cek).length} çekilecek` : "liste yüklenmedi");
       if (!veri) {
-        ic.innerHTML = `<div class="not">CRM'deki eşleştiricide raporu aldıktan sonra "Katip için listeyi kopyala"ya basın, sonra buraya yapıştırın (Ctrl+V).</div>
+        ic.innerHTML = `<div class="not">CRM'deki eşleştiricide "CRM projelerini oku" (ya da rapor) bittikten sonra "Katip için listeyi kopyala"ya basın, sonra buraya yapıştırın (Ctrl+V).</div>
           <textarea data-k="yapistir" placeholder="Listeyi buraya yapıştırın"></textarea><button class="d" data-k="yukle">Listeyi yükle</button><div class="not uy" data-k="hata"></div>`;
-        $("yukle").onclick = () => { try { veri = cekOku($("yapistir").value); yaz(A_CEK, veri); yapildi = {}; yaz(A_YAPILDI, yapildi); ciz(); } catch (e) { $("hata").textContent = e.message; } };
+        $("yukle").onclick = () => { try { const y = cekOku($("yapistir").value), es = oku(A_CEK);
+          // Yalnız CRM aktif listesi geldiyse (rapor alınmadan) Katip'teki mevcut listeler korunur, sadece aktif liste yenilenir.
+          if (es && Array.isArray(es.liste) && !y.liste.length && !(y.coklu || []).length && !(y.atama || []).length) { veri = Object.assign({}, es, { aktif: y.aktif }); yaz(A_CEK, veri); ciz(); return; }
+          veri = y; yaz(A_CEK, veri); yapildi = {}; yaz(A_YAPILDI, yapildi); ciz(); } catch (e) { $("hata").textContent = e.message; } };
         return;
       }
       const cekL = veri.liste.filter(x => x.cek), yokL = veri.liste.filter(x => !x.cek), cokL = veri.coklu || [];
@@ -2982,7 +2985,7 @@
         <textarea data-k="psicil" placeholder="Sicil numaraları (her satıra bir tane)"></textarea>
         <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
-        ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'de raporu alıp "Katip için listeyi kopyala"ya basın ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
+        ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'deki panelde "CRM projelerini oku", sonra "Katip için listeyi kopyala"ya basın (rapor gerekmez) ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
         ${planKutu}
@@ -4570,6 +4573,9 @@
       // Proje Türü OSGB / İş Güvenliği Uzmanı / İşyeri Hekimi / Diğer Sağlık Personeli olanlar alınır; türü boş olan da alınır (atlanmaz, sorulur).
       crm = tumu.filter(crmTuruMu);
       crmT = Date.now();
+      // İlker 12 Aralık: Katip'teki "CRM'de aktif" uyarısı için rapor almak gerekmez; CRM okunduğunda aktif proje listesi (türü ne olursa olsun) hazırdır.
+      if (!durdur) { akL = aktifListesi(tumu); try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"), k = v && v.tarih === bugun ? v : { tarih: bugun, liste: cekL || [], coklu: cokL, atama: atL }; k.aktif = akL; localStorage.setItem("katipCrm_v1_cekListe", JSON.stringify(k)); } catch (e) { /* */ }
+        $("cekkopya").disabled = false; $("cekbilgi").textContent = cekBilgiMetni(); }
       if (!durdur) { const L = jsonOku(A_LISTE); if (L) { L.bolge = crmBolge; L.degisim = crmDegisim; L.hata = hata; jsonYaz(A_LISTE, L); } }
       const disarida = tumu.length - crm.length;
       const sicilsiz = crm.filter(c => !c.sicil).length;
@@ -4829,9 +4835,10 @@
 
   const cekKayit = (() => { try { const v = JSON.parse(localStorage.getItem("katipCrm_v1_cekListe") || "null"); return v && v.tarih === bugun ? v : null; } catch (e) { return null; } })();
   let cekL = cekKayit ? cekKayit.liste : null, cokL = cekKayit && Array.isArray(cekKayit.coklu) ? cekKayit.coklu : [], atL = cekKayit && Array.isArray(cekKayit.atama) ? cekKayit.atama : [], akL = cekKayit && Array.isArray(cekKayit.aktif) ? cekKayit.aktif : [];
-  if ((cekL && cekL.length) || cokL.length || atL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma hazır.`; }
+  function cekBilgiMetni() { return (cekL && cekL.length) || cokL.length || atL.length ? `Bugünkü rapordan ${(cekL || []).filter(x => x.cek).length} çekilecek satır, ${new Set(cokL.map(x => x.sicil)).size} çoklu atamalı sicil, ${atL.length} atanacak firma; CRM'de ${new Set(akL.map(x => x.sicil)).size} aktif sicil hazır.` : `CRM'de ${new Set(akL.map(x => x.sicil)).size} aktif sicil hazır (Katip'teki "CRM'de aktif" uyarısı için; rapor gerekmez).`; }
+  if ((cekL && cekL.length) || cokL.length || atL.length || akL.length) { $("cekkopya").disabled = false; $("cekbilgi").textContent = cekBilgiMetni(); }
   $("cekkopya").onclick = async () => {
-    if ((!cekL || !cekL.length) && !cokL.length && !atL.length) { durumYaz("Önce raporu alın."); return; }
+    if ((!cekL || !cekL.length) && !cokL.length && !atL.length && !akL.length) { durumYaz("Önce CRM projelerini okuyun."); return; }
     const metin = cekMetni(cekL || [], bugun, cokL, atL, akL);
     try { await navigator.clipboard.writeText(metin); durumYaz("Liste panoya kopyalandı. Katip'te İSG Hizmet Sözleşmeleri sayfasını açın, yer imine basın ve panele yapıştırın (Ctrl+V)."); }
     catch (e) { durumYaz("Panoya kopyalanamadı. Aşağıdaki metni seçip kopyalayın:\n" + metin); }
