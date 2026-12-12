@@ -3065,8 +3065,11 @@
       return kisiler.filter(p => p.rol === r).map(p => {
         const kalan = p.katipKalan != null ? p.katipKalan : (p.toplam || 0) - (p.devam || 0) - (p.bloke || 0);
         const planDk = plan.filter(x => x.rol === r && ayniKisi(x.kisi, p.ad)).reduce((t, x) => t + (x.dk || 0), 0);
-        return { ad: p.ad, sinif: p.sinif || "", oner: kalan - (p.isgBek || 0) - (p.isvBek || 0) - planDk,
-          uygun: r !== "igu" || !tehlike || !p.sinif || SINIF_UYGUN[tehlike].includes(p.sinif) };
+        // Seçim listesi (İlker, 12 Aralık 14:36): "tehlikeli olduğu için A ya da B uzman atanabilir ... Süresi olmayan görünmesin."
+        // İGU: belge sınıfı firmanın tehlike sınıfına uymayan ya da sınıfı okunmamış uzman listede yok; her görevde kalan süresi olmayan listede yok.
+        const oner = kalan - (p.isgBek || 0) - (p.isvBek || 0) - planDk;
+        const sinifUyar = r !== "igu" || !tehlike || (!!p.sinif && SINIF_UYGUN[tehlike].includes(p.sinif));
+        return { ad: p.ad, sinif: p.sinif || "", oner, sinifUyar, sureVar: oner > 0, uygun: sinifUyar && oner > 0 };
       }).sort((a, b) => b.oner - a.oner);
     }
     // Katip son sayfasına göre görevdeki atama (İlker, 12 Aralık 14:32): "devam eden toplam İGU, işyeri hekimi ya da DSP süresi sıfırsa
@@ -3099,8 +3102,8 @@
         <button class="d ana" data-k="pgercek">Atama listesini kontrol et</button><button class="d" data-k="prapor">Plan raporunu indir</button><button class="d kir" data-k="ptemiz">Planı temizle</button>
         ${planOnay ? atOnayKutu() : ""}</div>`;
       const rolKutu = (f, r, ad) => {
-        const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), d = ktAtama(f, r), dv = (f.ks || {})[r];
-        const durY = !d || (r === "dsp" && x.dspDurum === "gerekmez" && d === "yok") ? "" : d === "yok" ? ` <span class="uy">⚠ Atama yok (Katip'te devam eden ${ROL_KISA[r]} 0 dk).</span>` : ` <span class="ok">✅ Atama var (Katip'te devam eden ${ROL_KISA[r]} ${dv} dk).</span>`;
+        const x = f.rol[r], p = plan.find(y => y.sicil === f.sicil && y.rol === r), d = ktAtama(f, r);
+        const durY = !d || (r === "dsp" && x.dspDurum === "gerekmez" && d === "yok") ? "" : d === "yok" ? ` <span class="uy">⚠ Atama yok</span>` : ` <span class="ok">✅ Atama var</span>`;
         const bilY = !d && !x.mevcut.length && !p && f.sayfa && !(r === "dsp" && x.dspDurum !== "gerekli") ? ` <span class="n">Katip'te atama bilgisi okunmadı.</span>` : "";
         const bas = `<b>${ROL_KISA[r]} ataması:</b>${durY}${bilY}`;
         // Renkler DUR_STIL'de (İlker, 11 Aralık 23:11): onaylanmış atama yeşil kutu, onay bekleyen turuncu kutu.
@@ -3112,14 +3115,17 @@
         if (r === "dsp" && x.dspDurum !== "gerekli" && !p) return `<div class="rk yok">${bas} ${x.dspDurum === "gerekmez" ? "DSP ataması gerekli değil (yalnız çok tehlikeli sınıfta 10 ve üzeri çalışanda gerekir)." : "Tehlike sınıfı ya da çalışan sayısı bilinmiyor; DSP gerekip gerekmediği hesaplanamadı."}</div>`;
         if (x.crmBeklemez && !p) return `<div class="rk yok">${bas} CRM'e göre bu görevde atama beklenmiyor (hizmet alınmıyor ya da gerekmez).</div>`;
         if (p) return `<div class="rk">${bas}<select disabled><option>${esc(p.kisi)} (Atama planında)</option></select><button class="d kir" data-pkal="${esc(f.sicil + "|" + r)}">Plandan kaldır</button></div>`;
-        const l = ad[r] || (ad[r] = adaylar(r, f.tehlike, kisiler)), uy = l.filter(y => y.uygun), disi = l.length - uy.length;
+        const ak = r + "|" + (f.tehlike || ""), l = ad[ak] || (ad[ak] = adaylar(r, f.tehlike, kisiler)), uy = l.filter(y => y.uygun);
+        const sinifDisi = l.filter(y => !y.sinifUyar).length, sureDisi = l.filter(y => y.sinifUyar && !y.sureVar).length;
+        const crmDisi = x.crmKisi ? l.find(y => ayniKisi(y.ad, x.crmKisi) && !y.uygun) : null;
         const secili = x.crmKisi ? (uy.find(y => ayniKisi(y.ad, x.crmKisi)) || {}).ad || "" : "";
         const op = uy.map(y => `<option value="${esc(y.ad)}" ${y.ad === secili ? "selected" : ""}>${esc(y.ad)} (${y.sinif ? y.sinif + " sınıf, " : ""}kalan ${y.oner} dk${x.dk != null && y.oner < x.dk ? ", ⚠ " + x.dk + " dk için yetmez" : ""})</option>`).join("")
           + (x.crmKisi && !secili && !l.some(y => ayniKisi(y.ad, x.crmKisi)) ? `<option value="${esc(x.crmKisi)}">${esc(x.crmKisi)} (CRM'de yazan; Katip personel listesinde bulunamadı)</option>` : "");
         return `<div class="rk">${x.mevcut.length ? `<div class="not uy">Katip'te bu görevde kayıtlı atama var: ${mevcutHtml}. Yine de eklerseniz onay ekranında ayrıca işaretlemeniz gerekir.</div>` : ""}${bas}<select data-psec="${esc(f.sicil + "|" + r)}"><option value="">Seçiniz</option>${op}</select>
           <button class="d" data-pekle="${esc(f.sicil + "|" + r)}" ${secili ? "" : "disabled"}>Atama planına ekle</button>
           ${!l.length ? `<div class="not">Personel listesi okunmadı: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okuyun.</div>` : ""}
-          ${disi ? `<div class="not">${disi} kişi bu tehlike sınıfına uygun belge sınıfında olmadığı için listede yok.</div>` : ""}
+          ${sinifDisi || sureDisi ? `<div class="not">Listede olmayan: ${[sinifDisi ? `${sinifDisi} kişi belge sınıfı bu tehlike sınıfına uymadığı için` : "", sureDisi ? `${sureDisi} kişi kalan süresi olmadığı için` : ""].filter(Boolean).join(", ")}.</div>` : ""}
+          ${crmDisi ? `<div class="not uy">CRM'de yazan ${esc(crmDisi.ad)} listede yok: ${!crmDisi.sinifUyar ? "belge sınıfı bu tehlike sınıfına uymuyor" : "kalan süresi yok"}.</div>` : ""}
           ${x.crmKisi ? `<div class="not">CRM'de yazan: ${esc(x.crmKisi)}</div>` : ""}</div>`;
       };
       const ad = {};
@@ -3139,7 +3145,7 @@
           ${atTur(f.sicil) === "kamu" ? `<div class="not">8 haneli DETSİS numarası: kamu işyeri olarak işlenir.</div>` : atTur(f.sicil) === "ozel" ? `<div class="not">Özel işyeri (SGK sicil no).</div>` : !atTur(f.sicil) ? `<div class="not uy">Eksik ya da hatalı numara, kontrol edin: SGK sicil 26 hane (geçerli il koduyla), DETSİS 8 hane olmalı; bu ${f.sicil.length} hane.</div>` : ""}
           ${crmSatiri(f)}
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
-          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `devam eden ${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? `<span class="ok">atama var</span>` : `<span class="uy">atama yok</span>`})${f.ks.gen && f.ks.gen[r] != null ? `, genel toplam ${f.ks.gen[r]} dk` : ""}`).join(" · ")}</div>` : ""}
+          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => ktAtama(f, r)).map(r => `${ROL_KISA[r]} ${ktAtama(f, r) === "var" ? `<span class="ok">atama var</span>` : `<span class="uy">atama yok</span>`}`).join(" · ") || "okundu"}</div>` : ""}
           ${atTur(f.sicil) ? `<button class="d ana" data-pbul="${esc(f.sicil)}" ${okCalisiyor || atCalisiyor || bulCalisiyor ? "disabled" : ""}>${okCalisiyor || bulCalisiyor ? "Katip'te aranıyor…" : f.sayfa ? "Katip'te yeniden bul" : "Katip'te bul"}</button><div class="not">Panel Katip'te bu işyerinin son başvuru sayfasına kendisi gider; ünvanı, çalışan sayısını, tehlike sınıfını ve süreleri buraya yazar, açtığı taslağı siler. Hiçbir başvuruyu kaydetmez.</div>${okMesaj[f.sicil] ? `<div class="not ${okMesaj[f.sicil][1] ? "uy" : "ok"}">${esc(okMesaj[f.sicil][0])}</div>` : ""}` : ""}
           ${fBul[f.sicil] && fBul[f.sicil].taslak ? `<div class="not uy">Taslak silinemedi: Katip'te bu işyeri için açılan taslak başvuru (no ${esc(fBul[f.sicil].taslak.id)}) duruyor. ${esc(fBul[f.sicil].taslak.m)}. Katip'te elle silin.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
