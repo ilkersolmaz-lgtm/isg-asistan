@@ -3006,7 +3006,8 @@
       `Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${f.nace}` : ""}`,
       ...["igu", "ih", "dsp"].map(r => { const x = f.rol[r];
         if (r === "dsp" && x.dspDurum === "gerekmez" && !x.mevcut.length) return "DSP: gerekli değil";
-        return `${ROL_KISA[r]}: ${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"}${x.tam ? ` + ${x.tam} tam zamanlı` : ""} · ${x.mevcut.length ? "Atanan: " + x.mevcut.map(m => `${m.kisi} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ") : "atama yok"}`; })].join("\n");
+        const ks = f.ks || {}, kd = ks[r] != null ? ` · Katip'te devam eden: ${ks[r]} dk (${ks[r] > 0 ? "atama var" : "atama yok"})` : "", kg = ks.gen && ks.gen[r] != null ? ` · genel toplam: ${ks.gen[r]} dk` : "";
+        return `${ROL_KISA[r]}: ${x.dk == null ? "süre bilinmiyor" : x.dk + " dk"}${x.katipDk ? " (Katip'in yazdığı asgari süre)" : x.dk != null ? " (hesaplanan asgari süre)" : ""}${x.tam ? ` + ${x.tam} tam zamanlı` : ""}${kd}${kg} · ${x.mevcut.length ? "Atanan: " + x.mevcut.map(m => `${m.kisi} (${DUR_AD[m.dur] || DUR_AD.bek})`).join(", ") : "atama yok"}`; })].join("\n");
     const planDurum = (m, uy) => { planMesaj = [m, !!uy]; const d = $("pmesaj"); if (d) { d.textContent = m; d.className = "not" + (uy ? " uy" : ""); } };
     function planCiz() {
       const el = $("plan"); if (!el) return;
