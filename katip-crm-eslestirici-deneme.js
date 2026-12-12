@@ -2909,7 +2909,11 @@
       const ks = {}; const al = (ad, v) => { if (v == null || typeof v === "object" || v === "") return; const n = norm(String(ad || ""));
         if (!/(sure|dakika)/.test(n) || /sozlesme suresi|gecerlilik/.test(n)) return;
         const r = /(dsp|diger saglik)/.test(n) ? "dsp" : /(hekim|doktor|\bih\b)/.test(n) ? "ih" : /(uzman|\bigu\b|is guvenligi)/.test(n) ? "igu" : "";
-        const d = String(v).trim(); if (!r || !/^\d{1,5}$/.test(d)) return; if (ks[r] == null) ks[r] = parseInt(d, 10); };
+        const d = String(v).trim(); if (!r || !/^\d{1,5}$/.test(d)) return; const x = parseInt(d, 10);
+        // Katip'in kendi rakamları (İlker, 11:11): "Devam eden toplam İGU süresi" (mevcut atama), "Atanması gereken asgari kısmi süreli İGU süresi", "Genel toplam İGU süresi"
+        if (/(asgari|atanmasi gereken)/.test(n)) { ks.asg = ks.asg || {}; if (ks.asg[r] == null) ks.asg[r] = x; }
+        else if (/genel toplam/.test(n)) { ks.gen = ks.gen || {}; if (ks.gen[r] == null) ks.gen[r] = x; }
+        else if (/devam/.test(n) || ks[r] == null) ks[r] = x; };
       (function g(x) { if (Array.isArray(x)) return x.forEach(g); if (!x || typeof x !== "object") return;
         const ak = Object.keys(x).find(k => /(charname|label|name|title)$/i.test(k)), dk = Object.keys(x).find(k => /(capturedvalue|charvalue|value)$/i.test(k));
         if (ak && dk && typeof x[ak] === "string") al(x[ak], x[dk]);
@@ -2923,7 +2927,7 @@
       if (o.cal == null && !o.teh && !Object.keys(ks).length) return;
       const f = fBul[akSicil.s] || { a: "", cal: null, teh: "", nace: "" };
       if (o.cal != null) f.cal = o.cal; if (o.teh) f.teh = o.teh; if (o.nace && !f.nace) f.nace = o.nace;
-      if (Object.keys(ks).length) f.ks = Object.assign(f.ks || {}, ks);
+      if (Object.keys(ks).length) { const e = f.ks || {}; f.ks = Object.assign({}, e, ks, { asg: Object.assign({}, e.asg, ks.asg), gen: Object.assign({}, e.gen, ks.gen) }); }
       f.sayfa = Date.now(); f.t = Date.now(); fBul[akSicil.s] = f; yaz(A_FBUL, fBul);
       if (acikIs === "plan") planCiz();
     }
@@ -2980,10 +2984,12 @@
       const tehlike = (at && at.tehlike === "cok" ? "cok" : "") || (sy && sy.teh) || (hs.find(x => x.teh) || {}).teh || (at && at.tehlike) || (fb && fb.teh) || "";
       const rol = {};
       for (const r of ["igu", "ih", "dsp"]) {
-        const a = tehlike && calisan != null ? asgariGorev(r, tehlike, calisan) : null;
+        const a0 = tehlike && calisan != null ? asgariGorev(r, tehlike, calisan) : null;
+        const kA = fb && fb.ks && fb.ks.asg && fb.ks.asg[r] != null ? fb.ks.asg[r] : null; // Katip'in yazdığı asgari süre, varsa hesaplanan yerine
+        const a = kA != null ? Object.assign({}, a0 || { tam: 0 }, { dk: kA, gerekmez: false, katip: true }) : a0;
         const mevcut = []; for (const x of hs.filter(y => y.rol === r)) if (!mevcut.some(m => ayniKisi(m.kisi, x.kisi))) mevcut.push(x);
         const dspDurum = r !== "dsp" ? "" : a ? (a.gerekmez ? "gerekmez" : "gerekli") : at && at.roller.includes("dsp") ? "gerekli" : "bilinmiyor";
-        rol[r] = { dk: a ? (a.gerekmez ? 0 : a.dk) : null, tam: a ? a.tam : 0, dspDurum, mevcut,
+        rol[r] = { dk: a ? (a.gerekmez ? 0 : a.dk) : null, katipDk: !!(a && a.katip), tam: a ? a.tam : 0, dspDurum, mevcut,
           crmBeklemez: !!at && !at.roller.includes(r), crmKisi: at && at.crmKisi ? at.crmKisi[r] || "" : "" };
       }
       return { sicil, firma: (g && g.a) || (at && at.firma) || (fb && fb.a) || "", calisan, tehlike, nace: (fb && fb.nace) || "", ks: (fb && fb.ks) || null, sayfa: !!(fb && fb.sayfa), rol, crm: at, okundu: !!(g || hs.length || fb), katipBul: !!fb };
@@ -3053,11 +3059,11 @@
           ${crmSatiri(f)}
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
           ${atTur(f.sicil) && (!f.firma || f.calisan == null || !f.tehlike) ? `<button class="d" data-pbul="${esc(f.sicil)}" ${bulCalisiyor ? "disabled" : ""}>Katip'te bul</button>` : ""}
-          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? "atama var" : "atama yok"})`).join(" · ")}</div>` : ""}
+          ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `devam eden ${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? "atama var" : "atama yok"})${f.ks.gen && f.ks.gen[r] != null ? `, genel toplam ${f.ks.gen[r]} dk` : ""}`).join(" · ")}</div>` : ""}
           ${atTur(f.sicil) && (f.calisan == null || !f.tehlike) ? `<div class="not">Çalışan sayısı ya da tehlike sınıfı bilinmiyorsa: Katip'te bu işyeri için atama ekranını açıp Bul ve T.C. adımıyla son sayfaya gelin. Panel o sayfadaki bilgileri buraya yazar. Kaydetmeyin; başvuruyu Katip'te yarım bırakmayın.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
           <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${esc(f.nace)}` : ""}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
-          <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
+          <div>${["igu", "ih", "dsp"].map(r => `<span class="dk" style="border-left-color:${ROL_RENK[r]}">${ROL_KISA[r]}: ${f.rol[r].dk == null ? "?" : f.rol[r].dk} dk${f.rol[r].katipDk ? " (Katip)" : ""}${f.rol[r].tam ? ` + ${f.rol[r].tam} tam zamanlı` : ""}</span>`).join("")}</div>
           ${!f.okundu && !f.crm ? `<div class="not uy">Bu sicil okunan Katip sayfalarında ve CRM listesinde yok: çalışan sayısı ve tehlike sınıfı bilinmiyor. "Katip'te bul"a basın ya da menüdeki 5. satırla Katip'i okuyun.</div>` : ""}
           ${["igu", "ih", "dsp"].map(r => rolKutu(f, r, ad)).join("")}</div>`).join("") || '<div class="not">Liste boş.</div>'}`;
       if (planMesaj[0]) planDurum(planMesaj[0], planMesaj[1]);
