@@ -2933,7 +2933,9 @@
     }
     function akisOku(tur, rq, rs) {
       if (tur === "submit") { if (sayfaS) sayfadanCik(); return; }
-      if (tur === "rol") { const no = String(rq.body.rowId || ""); if (atTur(no)) { if (sayfaS && sayfaS !== no) sayfadanCik(); akSicil = { s: no, t: Date.now() }; } return; }
+      if (tur === "rol") { const no = String(rq.body.rowId || "");
+        if (tcDogru(no) && rs && rs.body && rs.body.valid !== false && typeof rs.body.title === "string" && rs.body.title.trim()) tcBellek.set(norm(rs.body.title), no); // yalnız bu sekmenin belleği
+        if (atTur(no)) { if (sayfaS && sayfaS !== no) sayfadanCik(); akSicil = { s: no, t: Date.now() }; } return; }
       if (tur !== "upd" || !akSicil || Date.now() - akSicil.t > 30 * 60000 || !rs || rs.responseStatus !== "SUCCESS") return;
       if (!sayfaYaz(akSicil.s, rs.body || {})) return;
       sayfaS = akSicil.s; sayfaUrl = location.href;
@@ -3069,6 +3071,7 @@
         <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
         ${firmalar.length && !(veri && Array.isArray(veri.aktif)) ? `<div class="not">CRM kontrolü yapılmadı: CRM'deki panelde "CRM projelerini oku", sonra "Katip için listeyi kopyala"ya basın (rapor gerekmez) ve 1. satırdaki kutuya yapıştırın; aktif CRM projesi olan siciller kartta işaretlenir.</div>` : ""}
+        <div class="not ${okKalip.ozel || okKalip.kamu || atKalip.igu || atKalip.ih ? "ok" : ""}">Son sayfaya gitme: ${okKalip.ozel || atKalip.igu || atKalip.ih || atKalip.dsp ? "öğrenildi" + (okKalip.ozel ? " (" + ktSaat(okKalip.ozel.t) + ")" : "") : "öğrenilmedi"}${okKalip.kamu ? " · kamu işyeri: öğrenildi" : ""} · Taslak silme: ${silKalip ? "öğrenildi (" + ktSaat(silKalip.t) + ")" : "öğrenilmedi" + (silAday ? " (taslağa ait görülen son istek: " + esc(silAday) + ")" : "")}</div>
         <div class="not" data-k="pmesaj"></div>
         <div data-k="izkutu"></div>
         ${planKutu}
@@ -3080,7 +3083,7 @@
           ${bulHata[f.sicil] ? `<div class="not uy">Katip'te bulunamadı: ${esc(bulHata[f.sicil])}</div>` : ""}
           ${atTur(f.sicil) && (!f.firma || f.calisan == null || !f.tehlike) ? `<button class="d" data-pbul="${esc(f.sicil)}" ${bulCalisiyor ? "disabled" : ""}>Katip'te bul</button>` : ""}
           ${f.ks ? `<div class="r"><b>Katip başvuru sayfası:</b> ${["igu", "ih", "dsp"].filter(r => f.ks[r] != null).map(r => `devam eden ${ROL_KISA[r]} ${f.ks[r]} dk (${f.ks[r] > 0 ? "atama var" : "atama yok"})${f.ks.gen && f.ks.gen[r] != null ? `, genel toplam ${f.ks.gen[r]} dk` : ""}`).join(" · ")}</div>` : ""}
-          ${atTur(f.sicil) ? `<button class="d ana" data-poku="${esc(f.sicil)}" ${okCalisiyor || atCalisiyor ? "disabled" : ""}>${f.sayfa ? "Katip'ten yeniden oku" : "Katip'ten oku"}</button><div class="not">Panel Katip'te bu işyeri için son sayfaya kendisi gider, çalışan sayısı, tehlike sınıfı ve süreleri buraya yazar, açtığı taslağı siler. Hiçbir başvuruyu kaydetmez.</div>` : ""}
+          ${atTur(f.sicil) ? `<button class="d ana" data-poku="${esc(f.sicil)}" ${okCalisiyor || atCalisiyor ? "disabled" : ""}>${okCalisiyor ? "Okunuyor…" : f.sayfa ? "Son sayfayı yeniden oku" : "Son sayfayı oku (çalışan, tehlike, süre)"}</button><div class="not">Panel Katip'te bu işyeri için son sayfaya kendisi gider, çalışan sayısı, tehlike sınıfı ve süreleri buraya yazar, açtığı taslağı siler. Hiçbir başvuruyu kaydetmez.</div>${okMesaj[f.sicil] ? `<div class="not ${okMesaj[f.sicil][1] ? "uy" : "ok"}">${esc(okMesaj[f.sicil][0])}</div>` : ""}` : ""}
           ${fBul[f.sicil] && fBul[f.sicil].taslak ? `<div class="not uy">Taslak silinemedi: Katip'te bu işyeri için açılan taslak başvuru (no ${esc(fBul[f.sicil].taslak.id)}) duruyor. ${esc(fBul[f.sicil].taslak.m)}. Katip'te elle silin.</div>` : ""}
           <button class="d" data-pkop="${esc(f.sicil)}">Bilgileri kopyala</button><button class="d kir" data-pcik="${esc(f.sicil)}">Listeden çıkar</button>
           <div class="r">Çalışan sayısı: ${f.calisan == null ? "bilinmiyor" : f.calisan} | Tehlike sınıfı: ${TEHLIKE_AD[f.tehlike] || "bilinmiyor"}${f.nace ? ` | NACE: ${esc(f.nace)}` : ""}${f.crm && f.crm.projeNo ? ` | CRM proje: ${esc(f.crm.projeNo)}` : ""}</div>
@@ -3615,7 +3618,7 @@
     // kartta "taslak silinemedi" yazar. Şimdilik tek sicil (her kartta ayrı tuş); toplu okuma İlker deneyip onaylayınca.
     const A_OKKALIP = "katipCrm_v1_okumaKalip", A_SILKALIP = "katipCrm_v1_taslakSil";
     let okKalip = oku(A_OKKALIP) || {}, silKalip = oku(A_SILKALIP) || null, okCalisiyor = false;
-    const acikTaslak = new Set(); // bu sekmede açıldığı görülen başvuru numaraları (silme adımını tanımak için), yalnız bellekte
+    const acikTaslak = new Set(), okMesaj = {}; let silAday = ""; // bu sekmede açıldığı görülen başvuru numaraları (silme adımını tanımak için), yalnız bellekte
     function okKalipDene(A) {
       const sonA = A[A.length - 1], b = (sonA.rs && sonA.rs.body) || {}, o = bulOzet(b), ks = sureOzet(b);
       if (o.cal == null && !(ks.asg && Object.keys(ks.asg).length)) return;
@@ -3629,7 +3632,7 @@
       const temiz = x => Array.isArray(x) ? x.map(temiz) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, temiz(v)])) : yer(x);
       okKalip[tur] = { adim: A.map(a => ({ tur: a.tur, yol: a.yol, rq: temiz(a.rq), rs: temiz(a.rs) })), rol, t: Date.now(), n: A.length };
       if (JSON.stringify(okKalip).length < 1500000) yaz(A_OKKALIP, okKalip);
-      planDurum(`Panel ${tur === "kamu" ? "kamu işyeri (DETSİS) için " : ""}son sayfayı okumayı öğrendi. Artık kartlardaki "Katip'ten oku" ile panel o sayfaya kendisi gider.`);
+      planDurum(`Panel ${tur === "kamu" ? "kamu işyeri (DETSİS) için " : ""}son sayfayı okumayı öğrendi. Artık kartlardaki "Son sayfayı oku" ile panel o sayfaya kendisi gider.`);
     }
     // Okuma adımları: önce bu akıştan öğrenilen, yoksa elle yapılmış bir atamanın adımlarının süre girilen adımdan önceki kısmı.
     function okKalipAl(tur) {
@@ -3646,13 +3649,14 @@
       if (tur === "upd" || tur === "rol" || !rq || !rs || rs.responseStatus !== "SUCCESS" || !acikTaslak.size) return;
       let id = null; atGez(rq, (y, v) => { if (id == null && v != null && typeof v !== "object" && acikTaslak.has(String(v))) id = String(v); });
       if (id == null) return;
+      silAday = String(yol).replace(/^https?:\/\/[^/]+/, "") + (rq.body.operationType ? " (" + rq.body.operationType + ")" : "");
       // Yalnız silme/iptal olduğu açık istekler (yol ya da işlem türü); taslağı görüntülemek gibi okumalar silme sanılmasın.
       if (!/(delete|remove|cancel|discard|iptal|sil|vazgec)/i.test(yol + " " + String(rq.body.operationType || "") + " " + String(rq.body.action || rq.body.operation || ""))) return;
       const govde = JSON.parse(JSON.stringify(rq.body), (k, v) => (v != null && typeof v !== "object" && String(v) === id) ? (typeof v === "number" ? "§IDN§" : "§ID§") : v);
       silKalip = { yol: String(yol).replace(/^https?:\/\/[^/]+/, ""), govde, t: Date.now() }; yaz(A_SILKALIP, silKalip); acikTaslak.delete(id);
       for (const v of Object.values(fBul)) if (v && v.taslak && String(v.taslak.id) === id) delete v.taslak; yaz(A_FBUL, fBul);
       atYarim = atYarim.filter(y => String(y.id) !== id); yaz(A_ATYARIM, atYarim);
-      planDurum("Panel Katip'te taslak başvuru silmeyi öğrendi. Bundan sonra \"Katip'ten oku\" açtığı taslağı kendisi siler.");
+      planDurum("Panel Katip'te taslak başvuru silmeyi öğrendi. Bundan sonra \"Son sayfayı oku\" açtığı taslağı kendisi siler.");
     }
     async function taslakSil(id) {
       if (!silKalip) return "Panel taslak silmeyi henüz öğrenmedi; panel açıkken bu taslağı Katip'te bir kez elle silerseniz öğrenir";
@@ -3672,14 +3676,16 @@
     }
     async function katiptenOku(sicil) {
       if (okCalisiyor || atCalisiyor) return;
-      const tur = atTur(sicil); if (!tur) return planDurum("Eksik ya da hatalı numara: okunamaz.", true);
-      if (!SZK.beGoruldu) return planDurum("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra tekrar basın.", true);
+      const pd = (m, uy) => { okMesaj[sicil] = [m, !!uy]; planDurum(m, uy); if (acikIs === "plan") planCiz(); };
+      const tur = atTur(sicil); if (!tur) return pd("Eksik ya da hatalı numara: okunamaz.", true);
+      if (!SZK.beGoruldu) return pd("Katip oturumu henüz görülmedi: Katip'te bir sayfaya geçin, sonra tekrar basın.", true);
       const k = okKalipAl(tur);
-      if (!k) return planDurum(`Panel son sayfaya gitmeyi henüz öğrenmedi. Bir kez, panel açıkken Katip'te ${tur === "kamu" ? "bir kamu işyeri (DETSİS) için" : "herhangi bir işyeri için"} atama ekranını açıp Bul ve T.C. adımıyla son sayfaya gelin (kaydetmeyin). Panel adımları öğrenir; sonra her kartta "Katip'ten oku" çalışır.`, true);
-      const kisi = okKisi(sicil, k.rol || "igu");
-      if (!kisi) return planDurum("Son sayfaya gitmek için bir kişinin T.C.'si gerekiyor: Katip › İSG Personel Sözleşme Süreci'ni açıp menüdeki 5. satırla okutun (T.C. kaydedilmez).", true);
-      okCalisiyor = true; const yarim = { id: null }, f0 = firmaBilgi(sicil), adF = f0.firma || sicil; let hata = "", silHata = "";
-      planDurum(`${adF}: Katip'te son sayfa açılıyor…`); planCiz();
+      if (!k) return pd(`Panel son sayfaya gitmeyi henüz öğrenmedi. Bir kez, panel açıkken Katip'te ${tur === "kamu" ? "bir kamu işyeri (DETSİS) için" : "herhangi bir işyeri için"} atama ekranını açıp Bul ve T.C. adımıyla son sayfaya gelin (kaydetmeyin). Panel adımları öğrenir; sonra her kartta "Son sayfayı oku" çalışır.`, true);
+      let kisi = okKisi(sicil, k.rol || "igu");
+      if (!kisi) { pd("Son sayfa için bir kişi gerekiyor: Katip'in personel listesi okunuyor (yalnız okuma)…"); try { await psApiOku(() => {}, true); } catch (e) { /* */ } kisi = okKisi(sicil, k.rol || "igu"); }
+      if (!kisi) return pd("Son sayfaya gitmek için bir kişinin T.C.'si gerekiyor ve Katip'in personel listesi okunamadı. Katip'te atama ekranında bir kez Bul ve T.C. adımına gelin; panel o T.C.'yi yalnız bu sekmenin belleğinde tutar.", true);
+      okCalisiyor = true; okMesaj[sicil] = ["Katip'te son sayfa açılıyor…", false]; const yarim = { id: null }, f0 = firmaBilgi(sicil), adF = f0.firma || sicil; let hata = "", silHata = "";
+      pd(`${adF}: Katip'te son sayfa açılıyor…`); planCiz();
       try {
         const yan = await atYap({ sicil, kisi, rol: k.rol || "igu", mevcutOnay: true }, k, yarim, { oku: true });
         let ok = false; for (const j of yan) if (j && j.body && sayfaYaz(sicil, j.body)) ok = true;
@@ -3693,7 +3699,7 @@
         yaz(A_FBUL, fBul);
       }
       okCalisiyor = false;
-      planDurum(`${adF}: ${hata ? "okunamadı: " + hata + "." : "son sayfa okundu."}${yarim.id != null ? (silHata ? ` Taslak silinemedi (${silHata}); Katip'te elle silin.` : " Açılan taslak silindi.") : ""}`, !!(hata || silHata));
+      pd(`${adF}: ${hata ? "okunamadı: " + hata + "." : "son sayfa okundu."}${yarim.id != null ? (silHata ? ` Taslak silinemedi (${silHata}); Katip'te elle silin.` : " Açılan taslak silindi.") : ""}`, !!(hata || silHata));
       planCiz();
     }
     // Kayıttaki bir nesnenin, önceki yanıtın neresinden geldiğini bulur (geri gönderilen sayfa nesnesi). En çok ortak yaprağı olan düğüm seçilir.
