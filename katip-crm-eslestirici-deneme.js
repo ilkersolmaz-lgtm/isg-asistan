@@ -2721,6 +2721,7 @@
         <button class="d" data-k="psekle">Sicilleri listeye ekle</button>${atN ? `<button class="d" data-k="pcrm">CRM'deki atanacakları ekle (${atN})</button>` : ""}
         ${!atN ? `<div class="not">CRM'deki "Katip için listeyi kopyala" ile gelen listede atanacak firmalar da gelir; 1. satırdaki kutuya yapıştırınca burada "CRM'deki atanacakları ekle" çıkar.</div>` : ""}
         <div class="not" data-k="pmesaj"></div>
+        <div data-k="izkutu"></div>
         ${planKutu}
         <div class="r"><b>Atanabilir firmalar (${firmalar.length})</b>${firmalar.length ? ` <button class="d" data-k="plistesil">Listeyi boşalt</button>` : ""}</div>
         ${firmalar.map(f => `<div class="fk"><div class="f">${esc(f.firma || "Ünvan okunmadı")}</div><div class="n">Sicil no: ${esc(f.sicil)}</div>
@@ -2731,6 +2732,7 @@
           ${!f.okundu && !f.crm ? `<div class="not uy">Bu sicil okunan Katip sayfalarında ve CRM listesinde yok: çalışan sayısı ve tehlike sınıfı bilinmiyor. Menüdeki 5. satırla Katip'i okuyun ya da CRM listesini yükleyin.</div>` : ""}
           ${["igu", "ih", "dsp"].map(r => rolKutu(f, r, ad)).join("")}</div>`).join("") || '<div class="not">Liste boş.</div>'}`;
       if (planMesaj[0]) planDurum(planMesaj[0], planMesaj[1]);
+      izCiz();
       const on = (k, f) => { const e = $(k); if (e) e.onclick = f; };
       const ekleF = l => { let n = 0; for (const s of l) if (!planF.includes(s)) { planF.push(s); n++; } planKaydet(); return n; };
       on("psekle", () => { const l = sicilleriAyikla($("psicil").value); if (!l.length) return planDurum("Sicil numarası bulunamadı.", true);
@@ -2820,9 +2822,16 @@
       return null;
     }
     const szTaze = () => SZK.satir && Date.now() - SZK.satir.t < SZ_SURE;
+    const izAyniSite = u => { try { return new URL(u).hostname === location.hostname; } catch (e) { return false; } };
+    const izForm = b => { try { if (b && typeof b === "object" && typeof b.entries === "function" && !(typeof b === "string")) return [...b.entries()].map(([k, v]) => [k, typeof v === "string" ? v : "(dosya)"]); } catch (e) {} return null; };
     if (!SZK.kuruldu) {
       SZK.kuruldu = true;
-      const kayit = (z, tip, g) => {
+      const kayit = (z, tip, g, durum) => {
+        if (SZK.izle && izAyniSite(z.u) && !/\.(js|css|png|jpe?g|gif|svg|woff2?|ttf|ico|map)(\?|$)/i.test(z.u)) {
+          const k = Object.assign({}, z, { durum, tip });
+          try { k.cevap = typeof g === "string" ? g.slice(0, 20000) : abMi(g) ? (/(json|text)/i.test(tip || "") ? new TextDecoder().decode(g).slice(0, 20000) : `(ikili yanıt, ${g.byteLength} bayt)`) : g && g.size != null ? `(ikili yanıt, ${g.size} bayt)` : ""; } catch (e) { k.cevap = ""; }
+          if (SZK.izle.l.length < 200) SZK.izle.l.push(k); if (SZK.izleCiz) try { SZK.izleCiz(); } catch (e) {}
+        }
         if (!szTaze()) return;
         z.t = Date.now(); SZK.son.push(z); if (SZK.son.length > 25) SZK.son.shift();
         szVeri(tip, g).then(v => { if (v) { z.pdf = v.tur; if (SZK.dinle) SZK.dinle(z, v); } else if (typeof g === "string") z.metin = g.slice(0, 200000);
@@ -2832,20 +2841,20 @@
       XP.open = function (m, u) { try { this.__ksz = { y: "xhr", m: String(m || "GET").toUpperCase(), u: new URL(String(u), location.href).href, h: {} }; } catch (e) {} return SZK.xo.apply(this, arguments); };
       XP.setRequestHeader = function (k, v) { try { if (this.__ksz) this.__ksz.h[k] = String(v); } catch (e) {} return SZK.xh.apply(this, arguments); };
       XP.send = function (b) {
-        try { const z = this.__ksz; if (z && szTaze()) { z.b = typeof b === "string" ? b : b == null ? null : undefined;
+        try { const z = this.__ksz; if (z && (szTaze() || SZK.izle)) { z.b = typeof b === "string" ? b : b == null ? null : undefined; z.form = izForm(b);
           this.addEventListener("load", () => { try { const rt = this.responseType;
-            kayit(z, this.getResponseHeader("content-type") || "", rt === "" || rt === "text" ? this.responseText : rt === "json" ? JSON.stringify(this.response) : this.response); } catch (e) {} }); } } catch (e) {}
+            kayit(z, this.getResponseHeader("content-type") || "", rt === "" || rt === "text" ? this.responseText : rt === "json" ? JSON.stringify(this.response) : this.response, this.status); } catch (e) {} }); } } catch (e) {}
         return SZK.xs.apply(this, arguments);
       };
       if (window.fetch) {
         SZK.fo = window.fetch;
         window.fetch = function (girdi, ayar) {
           const p = SZK.fo.apply(this, arguments);
-          try { if (szTaze()) { const istek = typeof girdi === "string" || (typeof URL !== "undefined" && girdi instanceof URL) ? null : girdi;
+          try { if (szTaze() || SZK.izle) { const istek = typeof girdi === "string" || (typeof URL !== "undefined" && girdi instanceof URL) ? null : girdi;
             const z = { y: "fetch", m: String((ayar && ayar.method) || (istek && istek.method) || "GET").toUpperCase(), u: new URL(String(istek ? istek.url : girdi), location.href).href, h: {},
-              b: ayar && typeof ayar.body === "string" ? ayar.body : ayar && ayar.body != null ? undefined : null };
+              b: ayar && typeof ayar.body === "string" ? ayar.body : ayar && ayar.body != null ? undefined : null, form: izForm(ayar && ayar.body) };
             try { new Headers((ayar && ayar.headers) || (istek && istek.headers) || {}).forEach((v, k) => { z.h[k] = v; }); } catch (e) {}
-            p.then(r => { const c = r.clone(), tip = c.headers.get("content-type") || ""; (/(json|text)/i.test(tip) ? c.text() : c.arrayBuffer()).then(g => kayit(z, tip, g)).catch(() => {}); }).catch(() => {}); } } catch (e) {}
+            p.then(r => { const c = r.clone(), tip = c.headers.get("content-type") || ""; (/(json|text)/i.test(tip) ? c.text() : c.arrayBuffer()).then(g => kayit(z, tip, g, r.status)).catch(() => {}); }).catch(() => {}); } } catch (e) {}
           return p;
         };
       }
@@ -2959,6 +2968,88 @@
         sozDurum(`${ok} sözleşme indi${szDur ? ` (durduruldu, ${is.length - sonuc.length} sözleşmeye geçilmedi)` : ""}.` + (hata.length ? ` İnmeyen ${hata.length}: ${hata.map(r => `${r.ad} (${r.n})`).join("; ")}.` : ""), !!hata.length || szDur);
       } finally { szCalisiyor = false; const d = $("szdur"); if (d) d.style.display = "none"; }
     }
+    // ---- Katip'te bir işlemin nasıl yapıldığını izleme (İlker, 12 Aralık 10:04: "dinleme ajanında nasıl atamanın yapıldığını görür,
+    // ekran fotoğrafı göndermeme gerek olmaz") ----
+    // İlker "İzlemeyi başlat"a basar, Katip'in kendi ekranından bir atamayı ya da bir sözleşme güncellemesini elle yapar, "İzlemeyi bitir"e basar.
+    // Panel bu sırada yalnız izler: sayfanın Katip'e yaptığı istekleri kaydeder, hiçbir tuşa basmaz, hiçbir istek yapmaz. Özet Claude'a iletilmek
+    // içindir: alan adları ve değerlerin türü görünür; T.C., kişi adları, sicil ve sözleşme numaraları adlarıyla gizlenir. Kayıt yalnız bu sekmenin
+    // belleğindedir, saklanmaz. Katip Otomasyon eklentisinin yaptığı işlemler sayfaya görünmez; işlem Katip'in kendi ekranından yapılmalı.
+    const tcGecerli = d => { if (!/^[1-9]\d{10}$/.test(d)) return false; const n = [...d].map(Number);
+      const o = (n[0] + n[2] + n[4] + n[6] + n[8]) * 7 - (n[1] + n[3] + n[5] + n[7]); return ((o % 10) + 10) % 10 === n[9] && n.slice(0, 10).reduce((a, b) => a + b, 0) % 10 === n[10]; };
+    function izReferans() {
+      const r = { sicil: new Set(), id: new Set(), ad: new Set() };
+      for (const x of Object.values(kt.hs || {})) { if (x.sicil) r.sicil.add(x.sicil); if (x.id) r.id.add(String(x.id)); if (x.kisi) r.ad.add(norm(x.kisi)); }
+      for (const x of Object.values(kt.ps || {})) if (x.kisi) r.ad.add(norm(x.kisi));
+      for (const x of Object.values(kt.oz || {})) if (x.ad) r.ad.add(norm(x.ad));
+      for (const x of plan || []) { if (x.sicil) r.sicil.add(x.sicil); if (x.kisi) r.ad.add(norm(x.kisi)); }
+      for (const s of planF || []) r.sicil.add(s);
+      return r;
+    }
+    function izDeger(v, R, anahtar) {
+      if (v === null || typeof v === "boolean") return String(v);
+      if (typeof v === "number") { const d = String(v); return tcGecerli(d) ? "‹T.C.›" : R.id.has(d) ? "‹Sözleşme ID›" : Math.abs(v) < 100000 ? d : `‹sayı ${d.replace("-", "").length} hane›`; }
+      const t = String(v).trim(), d = t.replace(/\D/g, "");
+      if (!t) return '""';
+      if (/^\d+$/.test(t)) return tcGecerli(t) ? "‹T.C.›" : R.sicil.has(t) || t.length === 26 ? "‹sicil›" : R.id.has(t) ? "‹Sözleşme ID›" : t.length <= 5 ? `"${t}"` : `‹rakam ${t.length} hane›`;
+      if (/^\d{4}-\d{2}-\d{2}([T ][\d:.]+)?(Z|[+-]\d{2}:?\d{2})?$/.test(t)) return `‹tarih ${t.replace(/\d/g, "#")}›`;
+      if (/^\d{1,2}[./]\d{1,2}[./]\d{4}$/.test(t)) return `‹tarih ${t.replace(/\d/g, "#")}›`;
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t)) return "‹guid›";
+      if (R.ad.has(norm(t))) return "‹kişi adı›";
+      if (/^[A-ZÇĞİÖŞÜ0-9_.-]{1,32}$/.test(t) && !/\d{5,}/.test(t)) return `"${t}"`;
+      if (anahtar && /(mesaj|message|hata|error)/i.test(anahtar)) return `"${t.replace(/\d/g, "#").slice(0, 120)}"`;
+      if (d.length >= 10 && tcGecerli(d.slice(0, 11))) return "‹T.C. içeren metin›";
+      return `‹metin ${t.length} harf›`;
+    }
+    function izYapi(v, R, anahtar, derin) {
+      if (derin > 5) return "…";
+      if (Array.isArray(v)) return v.length ? `[${izYapi(v[0], R, anahtar, derin + 1)}${v.length > 1 ? `, … (${v.length} öğe)` : ""}]` : "[]";
+      if (v && typeof v === "object") return "{" + Object.entries(v).slice(0, 60).map(([k, x]) => `${k}: ${izYapi(x, R, k, derin + 1)}`).join(", ") + "}";
+      return izDeger(v, R, anahtar);
+    }
+    function izMetin(t, R) {
+      if (t == null) return "";
+      const s = String(t).trim(); if (!s) return "(boş)";
+      if (/^[[{]/.test(s)) { try { return izYapi(JSON.parse(s), R, "", 0); } catch (e) {} }
+      if (/^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(s)) { try { return "form " + izYapi(Object.fromEntries(new URLSearchParams(s)), R, "", 0); } catch (e) {} }
+      if (/^\(ikili/.test(s)) return s;
+      return `‹metin ${s.length} harf›`;
+    }
+    function izYol(u, R) {
+      try { const x = new URL(u);
+        const yol = x.pathname.split("/").map(p => (/^\d+$/.test(p) || /^[0-9a-f-]{20,}$/i.test(p)) ? izDeger(p, R) : p).join("/");
+        const q = [...x.searchParams.entries()].map(([k, v]) => `${k}=${izDeger(v, R, k)}`).join("&");
+        return yol + (q ? "?" + q : ""); } catch (e) { return "?"; }
+    }
+    function izOzet() {
+      const iz = SZK.izle || SZK.izleSon; if (!iz) return "";
+      const R = izReferans(), l = iz.l.filter(z => z.m !== "GET" || /\/(be|api)\//i.test(z.u));
+      const satir = [`Katip izleme özeti (panel ${SURUM}, ${l.length} istek, ${iz.l.length - l.length} sayfa okuma isteği gösterilmedi)`];
+      l.forEach((z, i) => {
+        satir.push(`${i + 1}. ${z.m} ${izYol(z.u, R)} → ${z.durum == null ? "?" : z.durum}`);
+        const bas = Object.keys(z.h || {}).filter(k => !/^(accept|content-type|accept-language)$/i.test(k)); if (bas.length) satir.push(`   başlıklar: ${bas.join(", ")}`);
+        if (z.form) satir.push(`   gövde (form): ${izYapi(Object.fromEntries(z.form), R, "", 0)}`);
+        else if (z.b !== null && z.b !== undefined) satir.push(`   gövde: ${izMetin(z.b, R).slice(0, 2500)}`);
+        else if (z.b === undefined && z.m !== "GET") satir.push("   gövde: okunamadı (ikili ya da özel biçim)");
+        satir.push(`   yanıt: ${izMetin(z.cevap, R).slice(0, 1500)}`);
+      });
+      return satir.join("\n");
+    }
+    let izMesaj = "";
+    function izCiz() {
+      const k = $("izkutu"); if (!k) return;
+      const iz = SZK.izle, son = SZK.izleSon;
+      k.innerHTML = `<div class="fk"><div class="f">Katip'te nasıl yapıldığını panele gösterin</div>
+        <div class="not">Ekran görüntüsü yerine: "İzlemeyi başlat"a basın, sonra Katip'in kendi ekranından bir atamayı ya da bir sözleşme güncellemesini elle yapıp kaydedin, en sonda "İzlemeyi bitir"e basın. Panel bu sırada yalnız izler, hiçbir tuşa basmaz. Özette alan adları görünür; T.C., kişi adları, sicil ve sözleşme numaraları gizlenir. "Özeti kopyala" ile Claude'a iletin. Katip Otomasyon eklentisiyle yapılan işlem görünmez, Katip'in kendi ekranını kullanın. Sayfa yenilenirse izleme kesilir: yer imine yeniden basıp tekrar başlatın.</div>
+        ${iz ? `<div class="r ok"><b>İzleniyor:</b> ${iz.l.length} istek kaydedildi.</div><button class="d ana" data-k="izbit">İzlemeyi bitir</button>`
+          : `<button class="d" data-k="izbas">İzlemeyi başlat</button>${son ? ` <button class="d ana" data-k="izkop">Özeti kopyala (${son.l.length} istek)</button>` : ""}`}
+        ${izMesaj ? `<div class="not">${esc(izMesaj)}</div>` : ""}
+        ${!iz && son ? `<pre class="not" style="white-space:pre-wrap;max-height:220px;overflow:auto;font-size:11px">${esc(izOzet())}</pre>` : ""}</div>`;
+      const on = (x, f) => { const e = $(x); if (e) e.onclick = f; };
+      on("izbas", () => { SZK.izle = { bas: Date.now(), l: [] }; SZK.izleSon = null; izMesaj = "İzleme açık. Şimdi Katip'te işlemi elle yapın."; izCiz(); });
+      on("izbit", () => { SZK.izleSon = SZK.izle; SZK.izle = null; izMesaj = SZK.izleSon.l.length ? "İzleme bitti. Özeti kopyalayıp Claude'a iletin." : "İzleme bitti ama Katip'e giden istek görülmedi. İşlemi Katip'in kendi ekranından yaptınız mı?"; izCiz(); });
+      on("izkop", async () => { const t = izOzet(); try { await navigator.clipboard.writeText(t); izMesaj = "Özet kopyalandı; Claude'a yapıştırın."; } catch (e) { izMesaj = "Kopyalanamadı; aşağıdaki özeti seçip kopyalayın."; } izCiz(); });
+    }
+    SZK.izleCiz = () => { if (SZK.izle && $("izkutu")) { const r = $("izkutu").querySelector(".r.ok"); if (r) r.innerHTML = `<b>İzleniyor:</b> ${SZK.izle.l.length} istek kaydedildi.`; } };
     function sozCiz() {
       const el = $("soz"); if (!el) return;
       const tum = sozFirmalar(), var_ = new Set(tum.flatMap(f => f.l.map(x => x.a)));
@@ -3029,7 +3120,7 @@
     { const g = gezOku(); if (g) { git("oku"); ktDurum("Katip sayfayı yeniledi; okuma kaldığı yerden sürüyor…"); setTimeout(() => tumSayfalar(ktDurum, g), 1500); }
       else if (kAyar.is && IS_AD[kAyar.is]) git(kAyar.is); }
     window.__katipCrm = { surum: SURUM, kaynak: KAYNAK, goster: () => { if (!document.getElementById("katip-crm-katip-host")) katipSayfasi(); }, _katip: true,
-      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
+      kapat: () => { gezDur = true; SZK.dinle = null; SZK.satirOku = null; SZK.izleCiz = null; gezKaydet(null); document.removeEventListener("click", sekmeDinle, true); if (ogrenDinle) document.removeEventListener("click", ogrenDinle, true); gozcu.disconnect(); gozcuC.disconnect(); temizle(); } };
   }
   if (/(^|\.)csgb\.gov\.tr$/.test(location.hostname)) { katipSayfasi(); return; }
   if (!/mybasiccrm\.com$/.test(location.hostname)) { alert("Katip–CRM Eşleştirici MyBasicCRM ya da İSG Katip içinde çalışır."); return; }
