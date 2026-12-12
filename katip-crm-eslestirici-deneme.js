@@ -2511,6 +2511,14 @@
       const e = katipSekmeleri()[k]; if (!e) return false;
       const once = ilkSatir(okunanTablo()); sonSekme = k; tikla(e).click();
       for (let i = 0; i < 60 && !gezDur; i++) { await bekleMs(250); if (ilkSatir(okunanTablo()) !== once) { await bekleMs(700); return true; } }
+      // Boş sekme (İlker, 12 Aralık 10:11: Güncellenmesi Gereken boştu): sekme açık görünüyor ama görünür tabloda satır yok
+      // ya da Katip "kayıt bulunamadı" yazıyor. Bu "okunmadı" değil, "kayıt yok" sayılır.
+      const k2 = katipSekmeleri()[k];
+      if (k2 && (aktifIsaret(k2, null) || aktifIsaret(tikla(k2), null))) {
+        const gor = [...document.querySelectorAll("table")].filter(t => !host.contains(t) && t.offsetParent !== null);
+        const satirli = gor.some(t => ktTabloTuru(basliklar(t)) && ilkSatir(t) && !/(kay[ıi]t|veri|sonu[çc]).{0,20}(bulunamad|yok)|no (records|data)/i.test(ilkSatir(t)));
+        if (!satirli) return "bos";
+      }
       return false;
     }
     // Katip'in yazdığı toplam kayıt sayısı (ör. "Toplam 812 kayıt", "1-100 / 812"), tablonun yakınında aranır.
@@ -2602,7 +2610,9 @@
           if (!sure && aktifSekme() !== k) {
             durum(`${SEKME_ADI[k]} sekmesi açılıyor…`);
             gezKaydet({ t: Date.now(), sk: k, sayfa: 1, ozt: {}, kalan: sira.slice(i), yeni: true });
-            if (!(await sekmeAc(k))) { sonuc.push([`${SEKME_ADI[k]}: sekme açılamadı ya da tablo değişmedi; okunmadı.`, true]); continue; }
+            const ac = await sekmeAc(k);
+            if (ac === "bos") { sonuc.push([`${SEKME_ADI[k]}: kayıt yok.`, false]); continue; }
+            if (!ac) { sonuc.push([`${SEKME_ADI[k]}: sekme açılamadı ya da tablo değişmedi; okunmadı.`, true]); continue; }
           }
           const r = await sekmeOku(durum, k, sure && !sure.yeni ? sure : null);
           sonuc.push(r.m ? [r.m, r.uy] : [`${SEKME_ADI[k]}: sonraki sayfa tuşu bulunamadı.`, true]);
